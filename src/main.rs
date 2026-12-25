@@ -150,13 +150,13 @@ fn drives(json: bool) -> Result<(), String> {
     for d in list {
         let used = d.total - d.free;
         out += &format!(
-            "{}:  空き {:>10} / {:>10}  使用 {:>5.1}%  {:<6} {:<4} {}\n",
+            "{}:  空き {:>10} / {:>10}  使用 {:>5.1}%  {:<6} {:<11} {}\n",
             d.letter,
             human(d.free),
             human(d.total),
             pct(used, d.total),
             d.fs,
-            d.media.label(),
+            d.kind_long(),
             d.label
         );
     }

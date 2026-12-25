@@ -123,14 +123,12 @@ impl Media {
     }
 }
 
-pub fn media(letter: char) -> Media {
-    let Ok(h) = open(&wide(&format!(r"\\.\{letter}:")), 0, 0) else {
-        return Media::Unknown;
-    };
+/// ストレージの属性を問い合わせ、返ってきたバイト列を渡す。ディスクは読まない
+fn storage_property(h: &Handle, id: STORAGE_PROPERTY_ID) -> Option<Vec<u8>> {
     let mut q: STORAGE_PROPERTY_QUERY = unsafe { std::mem::zeroed() };
-    q.PropertyId = StorageDeviceSeekPenaltyProperty;
+    q.PropertyId = id;
     q.QueryType = PropertyStandardQuery;
-    let mut d: DEVICE_SEEK_PENALTY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+    let mut out = vec![0u8; 1024];
     let mut n = 0;
     let ok = unsafe {
         DeviceIoControl(
@@ -138,19 +136,45 @@ pub fn media(letter: char) -> Media {
             IOCTL_STORAGE_QUERY_PROPERTY,
             &q as *const _ as _,
             size_of_val(&q) as u32,
-            &mut d as *mut _ as _,
-            size_of_val(&d) as u32,
+            out.as_mut_ptr() as _,
+            out.len() as u32,
             &mut n,
             null_mut(),
         )
     };
-    if ok == 0 || (n as usize) < size_of_val(&d) {
-        Media::Unknown
-    } else if d.IncursSeekPenalty as u8 != 0 {
-        Media::Hdd
-    } else {
-        Media::Ssd
-    }
+    out.truncate(n as usize);
+    (ok != 0).then_some(out)
+}
+
+/// 種類と接続方式を調べる
+pub fn media(letter: char) -> (Media, &'static str) {
+    let Ok(h) = open(&wide(&format!(r"\\.\{letter}:")), 0, 0) else {
+        return (Media::Unknown, "");
+    };
+    // STORAGE_DEVICE_DESCRIPTOR の BusType は 28 バイト目
+    let bus = match storage_property(&h, StorageDeviceProperty).and_then(|b| b.get(28).copied()) {
+        Some(3) => "ATA",
+        Some(7) => "USB",
+        Some(8) => "RAID",
+        Some(10) => "SAS",
+        Some(11) => "SATA",
+        Some(12 | 13) => "SD",
+        Some(14 | 15) => "仮想",
+        Some(16) => "記憶域",
+        Some(17) => "NVMe",
+        _ => "",
+    };
+    // どちらの応答も、8 バイト目が真偽値
+    let flag = |id| storage_property(&h, id).and_then(|b| b.get(8).map(|&x| x != 0));
+    let media = match flag(StorageDeviceSeekPenaltyProperty) {
+        Some(true) => Media::Hdd,
+        Some(false) => Media::Ssd,
+        None if bus == "NVMe" => Media::Ssd,
+        // USB の変換器はシークの有無を返さないことがある。TRIM 対応なら SSD とみなす
+        None if flag(StorageDeviceTrimProperty) == Some(true) => Media::Ssd,
+        None => Media::Unknown,
+    };
+    (media, bus)
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -159,6 +183,8 @@ pub struct Drive {
     pub label: String,
     pub fs: String,
     pub media: Media,
+    /// 接続方式。分からなければ空
+    pub bus: &'static str,
     pub total: u64,
     pub free: u64,
 }
@@ -207,14 +233,38 @@ pub fn drive(letter: char) -> Option<Drive> {
     let s = |b: &[u16]| {
         String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())])
     };
-    ok.then(|| Drive {
+    if !ok {
+        return None;
+    }
+    let (media, bus) = media(letter);
+    Some(Drive {
         letter,
         label: s(&label),
         fs: s(&fs),
-        media: media(letter),
+        media,
+        bus,
         total,
         free,
     })
+}
+
+impl Drive {
+    /// 「NVMe」「SSD」「HDD」「不明」
+    pub fn kind(&self) -> &'static str {
+        if self.bus == "NVMe" {
+            "NVMe"
+        } else {
+            self.media.label()
+        }
+    }
+
+    /// 接続方式を添えた表記。例: 「HDD (SATA)」
+    pub fn kind_long(&self) -> String {
+        match self.bus {
+            "" | "NVMe" => self.kind().into(),
+            bus => format!("{} ({bus})", self.kind()),
+        }
+    }
 }
 
 #[cfg(test)]

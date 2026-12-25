@@ -267,12 +267,12 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             let mut go = None;
             for d in &self.drives {
-                let text = format!("{}:  空き {}", d.letter, human(d.free));
+                let text = format!("{}:  {}  空き {}", d.letter, d.kind(), human(d.free));
                 let tip = format!(
                     "{} {} {}\n使用 {} / {}",
                     d.label,
                     d.fs,
-                    d.media.label(),
+                    d.kind_long(),
                     human(d.total - d.free),
                     human(d.total)
                 );

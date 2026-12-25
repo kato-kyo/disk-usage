@@ -28,6 +28,7 @@ struct Running {
     prog: Arc<Progress>,
     rx: mpsc::Receiver<Result<Scan, String>>,
     start: std::time::Instant,
+    current: String,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -149,6 +150,7 @@ impl App {
             prog,
             rx,
             start: std::time::Instant::now(),
+            current: String::new(),
         });
         self.message.clear();
     }
@@ -244,7 +246,7 @@ impl App {
                 self.running = None;
                 match res {
                     Ok(s) => {
-                        self.message.clear();
+                        self.message = s.note.clone().unwrap_or_default();
                         self.set_scan(s);
                     }
                     Err(e) => self.message = e,
@@ -381,7 +383,8 @@ impl App {
     }
 
     fn status(&mut self, ui: &mut Ui) {
-        if let Some(r) = &self.running {
+        if let Some(r) = &mut self.running {
+            r.prog.read_current(&mut r.current);
             ui.horizontal(|ui| {
                 ui.spinner();
                 let pm = r.prog.permille.load(Relaxed);
@@ -396,7 +399,7 @@ impl App {
                     human(r.prog.bytes.load(Relaxed)),
                     r.start.elapsed().as_secs_f32()
                 ));
-                ui.add(egui::Label::new(RichText::new(r.prog.current()).weak()).truncate());
+                ui.add(egui::Label::new(RichText::new(&r.current).weak()).truncate());
             });
             return;
         }
@@ -1043,6 +1046,7 @@ mod tests {
             keep_min: 1000,
             volume_used: Some(2 << 30),
             hardlink_dups: 0,
+            note: None,
             exts: vec![ExtStat {
                 ext: "mp4".into(),
                 files: 1,

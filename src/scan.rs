@@ -41,8 +41,12 @@ pub struct Options {
     /// 同じフォルダでこの件数を読み、平均が `dense_avg` 未満なら打ち切る
     pub dense_count: u64,
     pub dense_avg: u64,
+    /// サブフォルダがこの数以上なら一部だけ調べ、どれも細かければ残りを開かない
+    pub dense_dirs: usize,
     pub exclude: Vec<String>,
     pub threads: Option<usize>,
+    /// フォルダを MFT の並び順で訪ねる。既定は SSD 以外で有効
+    pub id_order: Option<bool>,
     pub full_speed: bool,
 }
 
@@ -54,6 +58,8 @@ impl Default for Options {
             skip_small: false,
             dense_count: 2000,
             dense_avg: 64 << 10,
+            dense_dirs: 256,
+            id_order: None,
             exclude: vec![],
             threads: None,
             full_speed: false,
@@ -79,6 +85,7 @@ impl Options {
 #[derive(Default)]
 pub struct Progress {
     pub files: AtomicU64,
+    pub dirs: AtomicU64,
     pub bytes: AtomicU64,
     /// MFT 方式の進み具合（千分率）
     pub permille: AtomicU64,
@@ -97,8 +104,11 @@ impl Progress {
             c.push_str(p);
         }
     }
-    pub fn current(&self) -> String {
-        self.current.lock().unwrap().clone()
+    /// 低優先度のスレッドがロックを持ったまま止まることがあるため、待たずに諦める
+    pub fn read_current(&self, out: &mut String) {
+        if let Ok(c) = self.current.try_lock() {
+            out.clone_from(&c);
+        }
     }
 }
 
@@ -122,11 +132,18 @@ pub fn run(input: &str, opt: &Options, prog: &Progress) -> Result<Scan, String> 
         return Err("MFT 方式には、NTFS ドライブ全体の指定（例: D:）と管理者権限が必要です".into());
     }
     let mut out = None;
+    let mut note = None;
     if can_mft && opt.mode != Mode::Walk {
         match mft::scan(whole.unwrap(), opt, prog) {
             Ok(o) => out = Some((o, "mft")),
             Err(e) if opt.mode == Mode::Mft || prog.cancelled() => return Err(e),
-            Err(_) => {}
+            Err(e) => {
+                note = Some(format!(
+                    "MFT 方式を使えず、フォルダの列挙に切り替えました: {e}"
+                ));
+                prog.files.store(0, Relaxed);
+                prog.permille.store(0, Relaxed);
+            }
         }
     }
     let (out, method) = match out {
@@ -139,8 +156,13 @@ pub fn run(input: &str, opt: &Options, prog: &Progress) -> Result<Scan, String> 
                 Some(Media::Hdd) => 1,
                 _ => 2,
             };
+            let ssd = drive.as_ref().is_some_and(|d| d.media == Media::Ssd);
+            let id_order = opt.id_order.unwrap_or(!ssd);
             let threads = opt.threads.unwrap_or(auto).clamp(1, 64);
-            (walk::scan(&root, threads, ntfs, opt, prog)?, "walk")
+            (
+                walk::scan(&root, threads, ntfs, id_order, opt, prog)?,
+                "walk",
+            )
         }
     };
     if prog.cancelled() {
@@ -158,6 +180,7 @@ pub fn run(input: &str, opt: &Options, prog: &Progress) -> Result<Scan, String> 
         keep_min: opt.keep_min,
         volume_used: whole.and(drive).map(|d| d.total - d.free),
         hardlink_dups: out.dups,
+        note,
         exts: ext_vec(out.exts),
         issues,
         nodes: flatten(out.root),

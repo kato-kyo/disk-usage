@@ -161,6 +161,9 @@ pub struct Scan {
     /// ドライブ全体を調べたときの、OS が報告する使用量
     pub volume_used: Option<u64>,
     pub hardlink_dups: u64,
+    /// 方式の切り替えなど、結果を読むうえでの注意
+    #[serde(default)]
+    pub note: Option<String>,
     pub exts: Vec<ExtStat>,
     pub issues: Vec<Issue>,
     pub nodes: Vec<Node>,
@@ -346,6 +349,7 @@ mod tests {
             keep_min: 1000,
             volume_used: None,
             hardlink_dups: 0,
+            note: None,
             exts: vec![],
             issues: vec![],
             nodes,

@@ -127,3 +127,29 @@ fn errors() {
     p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
     assert!(run(r"C:\Windows", &opts(), &p).is_err());
 }
+
+#[test]
+fn skip_many_small_dirs() {
+    let d = fixture("many-dirs");
+    for (top, big) in [("cache", false), ("photos", true)] {
+        for i in 0..40 {
+            let p = d.join(top).join(format!("{i:03}"));
+            fs::create_dir_all(&p).unwrap();
+            fs::write(p.join("a"), b"x").unwrap();
+            if big {
+                fs::write(p.join("b"), vec![0; 5000]).unwrap();
+            }
+        }
+    }
+    let o = Options {
+        skip_small: true,
+        dense_dirs: 32,
+        ..opts()
+    };
+    let s = scan(&d, &o);
+    // cache は 16 個だけ調べて打ち切り、大きいファイルがある photos はすべて読む
+    assert_eq!(s.nodes[0].files, 16 + 80);
+    assert_eq!(s.issues.len(), 1);
+    assert!(s.issues[0].path.ends_with("cache"));
+    assert_eq!(scan(&d, &opts()).nodes[0].files, 120);
+}

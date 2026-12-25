@@ -12,8 +12,15 @@ use windows_sys::Win32::Storage::FileSystem::*;
 
 const SHARDS: usize = 64;
 const BUF: usize = 64 * 1024;
+/// 小さなフォルダの集まりかを判断するために調べる数
+const PROBE: usize = 16;
 /// リパースタグのうち、別の場所を指すもの（リンク類）に立つビット
 pub const NAME_SURROGATE: u32 = 0x2000_0000;
+
+thread_local! {
+    /// フォルダごとに確保し直すと、確保とゼロ埋めが無視できない時間になる
+    static BUFFER: std::cell::RefCell<Vec<u64>> = std::cell::RefCell::new(vec![0; BUF / 8]);
+}
 
 struct Ctx<'a> {
     opt: &'a Options,
@@ -24,6 +31,7 @@ struct Ctx<'a> {
     exts: Vec<Mutex<ExtMap>>,
     issues: Mutex<Vec<Issue>>,
     dups: AtomicU64,
+    id_order: bool,
 }
 
 pub struct Output {
@@ -37,6 +45,7 @@ pub fn scan(
     root: &str,
     threads: usize,
     ntfs: bool,
+    id_order: bool,
     opt: &Options,
     prog: &Progress,
 ) -> Result<Output, String> {
@@ -48,6 +57,7 @@ pub fn scan(
         exts: (0..threads).map(|_| Mutex::default()).collect(),
         issues: Mutex::default(),
         dups: AtomicU64::new(0),
+        id_order: ntfs && id_order,
     };
     let slow = !opt.full_speed;
     let pool = rayon::ThreadPoolBuilder::new()
@@ -109,7 +119,14 @@ fn list(path: &str, root: bool, mut f: impl FnMut(Entry) -> bool) -> io::Result<
         FILE_LIST_DIRECTORY | SYNCHRONIZE,
         flags,
     )?;
-    let mut buf = vec![0u64; BUF / 8];
+    BUFFER.with_borrow_mut(|buf| list_with(&h, buf, &mut f))
+}
+
+fn list_with(
+    h: &win::Handle,
+    buf: &mut [u64],
+    f: &mut impl FnMut(Entry) -> bool,
+) -> io::Result<()> {
     // FileId を返せないファイルシステムでは、番号なしの形式に切り替える
     let mut class = FileIdBothDirectoryInfo;
     let mut first = true;
@@ -172,7 +189,7 @@ fn list(path: &str, root: bool, mut f: impl FnMut(Entry) -> bool) -> io::Result<
 
 fn visit(ctx: &Ctx, path: &str, name: &str, root: bool) -> io::Result<Raw> {
     let mut node = Raw::dir(name);
-    let mut subdirs: Vec<String> = vec![];
+    let mut subdirs: Vec<(i64, String)> = vec![];
     let mut files: Vec<(String, u64, u64)> = vec![];
     let (mut seen_files, mut seen_bytes, mut dense) = (0u64, 0u64, false);
 
@@ -189,18 +206,19 @@ fn visit(ctx: &Ctx, path: &str, name: &str, root: bool) -> io::Result<Raw> {
                     ..Default::default()
                 });
             } else {
-                subdirs.push(e.name);
+                subdirs.push((e.id, e.name));
             }
             return true;
         }
         seen_files += 1;
         seen_bytes += e.size;
-        let dup = ctx.seen.as_ref().is_some_and(|s| {
-            !s[(e.id as u64 % SHARDS as u64) as usize]
-                .lock()
-                .unwrap()
-                .insert(e.id)
-        });
+        let dup = e.id != 0
+            && ctx.seen.as_ref().is_some_and(|s| {
+                !s[(e.id as u64 % SHARDS as u64) as usize]
+                    .lock()
+                    .unwrap()
+                    .insert(e.id)
+            });
         if dup {
             ctx.dups.fetch_add(1, Relaxed);
         } else {
@@ -243,6 +261,7 @@ fn visit(ctx: &Ctx, path: &str, name: &str, root: bool) -> io::Result<Raw> {
             node.add_file(n, *size, *alloc, ctx.opt.keep_min);
         }
     }
+    ctx.prog.dirs.fetch_add(1, Relaxed);
     ctx.prog.files.fetch_add(files.len() as u64, Relaxed);
     ctx.prog
         .bytes
@@ -255,25 +274,63 @@ fn visit(ctx: &Ctx, path: &str, name: &str, root: bool) -> io::Result<Raw> {
     } else {
         format!("{path}\\")
     };
-    let dirs: Vec<Raw> = subdirs
-        .par_iter()
-        .map(|n| {
-            let p = format!("{base}{n}");
-            if ctx.exclude.contains(&n.to_lowercase()) {
-                issue(p, IssueKind::SkippedName, String::new());
-                return Raw {
-                    name: n.as_str().into(),
-                    flags: DIR | SKIPPED,
-                    ..Default::default()
-                };
+    if ctx.id_order {
+        // 下位 48 ビットは MFT のレコード番号。並びの近いものから読み、シークを減らす
+        subdirs.sort_unstable_by_key(|d| d.0 & 0xFFFF_FFFF_FFFF);
+    }
+    let go = |n: &str| {
+        let p = format!("{base}{n}");
+        if ctx.exclude.contains(&n.to_lowercase()) {
+            issue(p, IssueKind::SkippedName, String::new());
+            return Raw {
+                name: n.into(),
+                flags: DIR | SKIPPED,
+                ..Default::default()
+            };
+        }
+        if ctx.prog.cancelled() {
+            return Raw::dir(n);
+        }
+        visit(ctx, &p, n, false).expect("root 以外は Err を返さない")
+    };
+    if ctx.opt.skip_small && subdirs.len() >= ctx.opt.dense_dirs.max(PROBE) {
+        // 小さなフォルダが大量に並ぶ場所は、開く回数そのものが負荷になる。
+        // 偏らないよう等間隔に選んで調べ、どれも細かければ残りを開かない
+        let step = subdirs.len() / PROBE;
+        let mut probe = vec![];
+        let mut rest = vec![];
+        for (i, d) in subdirs.into_iter().enumerate() {
+            if i % step == 0 && probe.len() < PROBE {
+                probe.push(d)
+            } else {
+                rest.push(d)
             }
-            if ctx.prog.cancelled() {
-                return Raw::dir(n);
-            }
-            visit(ctx, &p, n, false).expect("root 以外は Err を返さない")
-        })
-        .collect();
+        }
+        let probed: Vec<Raw> = probe.par_iter().map(|d| go(&d.1)).collect();
+        let (files, size) = probed
+            .iter()
+            .fold((0, 0), |a, r| (a.0 + r.files, a.1 + r.size));
+        let tiny =
+            files > 0 && size / files < ctx.opt.dense_avg && !probed.iter().any(has_kept_file);
+        node.children.extend(probed);
+        subdirs = rest;
+        if tiny {
+            node.flags |= SKIPPED;
+            let detail = format!(
+                "サブフォルダ {} 個を開かずに中断",
+                commas(subdirs.len() as u64)
+            );
+            issue(path.into(), IssueKind::SkippedDense, detail);
+            subdirs.clear();
+        }
+    }
+    let dirs: Vec<Raw> = subdirs.par_iter().map(|d| go(&d.1)).collect();
     node.children.extend(dirs);
     node.finish();
     Ok(node)
+}
+
+/// 個別に記録する大きさのファイルを含むか
+fn has_kept_file(r: &Raw) -> bool {
+    r.flags & DIR == 0 || r.children.iter().any(has_kept_file)
 }

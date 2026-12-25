@@ -131,6 +131,8 @@ struct Table {
     recs: Vec<Rec>,
     names: String,
     dups: u64,
+    /// 書き込みの途中などで読めなかったレコード数
+    torn: u64,
 }
 
 impl Table {
@@ -139,11 +141,13 @@ impl Table {
             recs: vec![EMPTY; n],
             names: String::new(),
             dups: 0,
+            torn: 0,
         }
     }
 
     fn add(&mut self, idx: usize, rec: &mut [u8]) -> Option<()> {
         if !fixup(rec) {
+            self.torn += rec.starts_with(b"FILE") as u64;
             return None;
         }
         let flags = u16at(rec, 0x16)?;
@@ -397,6 +401,7 @@ fn locate_mft(vol: &Volume, start: u64, rec_size: usize, need: u64) -> Option<Ve
         at += len as usize;
     }
     ext.sort();
+    ext.dedup_by_key(|x| x.1);
     for (_, n) in ext.into_iter().filter(|x| x.1 != 0) {
         let mut rec = vol.read_mapped(&runs, n * rec_size as u64, rec_size)?;
         if !fixup(&mut rec) {
@@ -503,13 +508,21 @@ fn scan_inner(letter: char, opt: &Options, prog: &Progress) -> Result<Output, St
         }
     }
     prog.set_current("集計中");
+    let mut issues = vec![];
+    if table.torn > 0 {
+        issues.push(Issue {
+            path: format!("{letter}:\\$MFT"),
+            kind: IssueKind::Unreadable,
+            detail: format!("更新中などで読めないレコードが {} 件", commas(table.torn)),
+        });
+    }
     let (root, exts) = table.build(&format!("{letter}:\\"), opt.keep_min);
     prog.files.store(root.files, Relaxed);
     prog.bytes.store(root.alloc, Relaxed);
     Ok(Output {
         root,
         exts,
-        issues: vec![],
+        issues,
         dups: table.dups,
     })
 }

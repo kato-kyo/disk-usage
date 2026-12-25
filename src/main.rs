@@ -177,10 +177,12 @@ fn run_scan(path: &str, a: ScanArgs, view: &View, save: Option<PathBuf>) -> Resu
         exclude: a.exclude,
         threads: a.threads,
         full_speed: a.full_speed,
+        ..Default::default()
     };
     let prog = Progress::default();
     let tty = std::io::stderr().is_terminal();
     let (tx, rx) = mpsc::channel();
+    let mut current = String::new();
     let result = std::thread::scope(|s| {
         s.spawn(|| {
             let r = scan::run(path, &opt, &prog);
@@ -190,7 +192,8 @@ fn run_scan(path: &str, a: ScanArgs, view: &View, save: Option<PathBuf>) -> Resu
             match rx.recv_timeout(Duration::from_millis(200)) {
                 Ok(r) => break r,
                 Err(mpsc::RecvTimeoutError::Timeout) if tty => {
-                    let cur: String = prog.current().chars().take(50).collect();
+                    prog.read_current(&mut current);
+                    let cur: String = current.chars().take(50).collect();
                     let n = commas(prog.files.load(Relaxed));
                     eprint!("\r\x1b[K{n} 件  {}  {cur}", human(prog.bytes.load(Relaxed)));
                 }
@@ -264,6 +267,9 @@ fn show(s: &Scan, v: &View) -> Result<(), String> {
             human(u),
             human(u.abs_diff(r.alloc))
         );
+    }
+    if let Some(n) = &s.note {
+        o += &format!("※ {n}\n");
     }
     if s.is_partial() {
         o += "※ スキップした場所があるため、合計は実際より少なくなっています\n";
@@ -384,7 +390,7 @@ fn show_json(s: &Scan, v: &View) -> Result<(), String> {
         "alloc": r.alloc, "size": r.size, "files": r.files, "volume_used": s.volume_used,
         "partial": s.is_partial(), "hardlink_dups": s.hardlink_dups,
         "dirs": dirs(s, 0, 1, v), "top_files": files, "exts": s.exts.iter().take(v.top).collect::<Vec<_>>(),
-        "issue_count": s.issues.len(),
+        "issue_count": s.issues.len(), "note": s.note,
     });
     if v.issues {
         j["issues"] = json!(s.issues);

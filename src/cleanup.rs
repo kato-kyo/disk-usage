@@ -35,7 +35,7 @@ impl Kind {
                 "使っているアプリを閉じてから、中身を確認して消します。作業中のデータが入っていることもあります"
             }
             Kind::Cache => {
-                "多くは自動で作り直されますが、次回の起動が遅くなったり、再ダウンロードが必要になったりします。uv や pnpm のようにほかの場所と中身を共有するものは、表示ほど空かないことがあります"
+                "多くは自動で作り直されますが、次回の起動が遅くなったり、再ダウンロードが必要になったりします"
             }
             Kind::Rebuild => {
                 "ビルドやインストールをやり直せば戻ります。開発中のものは残してください"
@@ -106,7 +106,7 @@ fn holds_apps(name: &str) -> bool {
         || (name.starts_with('.') && name.len() > 1)
 }
 
-/// 大きい順。候補の中にある候補は、二重に数えないよう出さない
+/// 空く見込みの大きい順。候補の中にある候補は、二重に数えないよう出さない
 pub fn find(s: &Scan) -> Vec<Candidate> {
     let base = s.root.to_lowercase();
     let mut names = base.trim_end_matches('\\').rsplit('\\');
@@ -162,8 +162,24 @@ pub fn find(s: &Scan) -> Vec<Candidate> {
             });
         }
     }
-    out.sort_by_key(|c| std::cmp::Reverse(s.nodes[c.id as usize].alloc));
+    out.sort_by_key(|c| std::cmp::Reverse(gain(s, c.id)));
     out
+}
+
+/// 消したときに空く見込み。分からなければ占有量
+pub fn gain(s: &Scan, id: u32) -> u64 {
+    s.freeable(id).unwrap_or(s.nodes[id as usize].alloc)
+}
+
+/// 見込みの読み方についての注意
+pub fn caution(s: &Scan) -> &'static str {
+    if s.links.is_none() {
+        "前の版で保存した結果のため、空く見込みは出せません。スキャンし直すと表示されます"
+    } else if s.sees_all_links() {
+        "空く見込みは、ほかの場所と共有している分（ハードリンク）を除いた量です"
+    } else {
+        "調べていない場所と共有している分があると、空く量は見込みより少なくなります"
+    }
 }
 
 fn dir_kind(s: &Scan, id: usize, name: &str, up: &str, protected: bool) -> Option<Kind> {
@@ -246,6 +262,7 @@ mod tests {
             keep_min: 0,
             volume_used: None,
             hardlink_dups: 0,
+            links: None,
             shallow: false,
             note: None,
             exts: vec![],

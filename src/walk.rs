@@ -1,12 +1,14 @@
 //! フォルダを順に列挙する方式。権限もファイルシステムも選ばない。
+use crate::links::RawLink;
 use crate::model::*;
 use crate::scan::{Options, Progress};
 use crate::win;
 use rayon::prelude::*;
-use std::collections::HashSet;
+use std::collections::hash_map::Entry as Slot;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 
@@ -22,15 +24,20 @@ thread_local! {
     static BUFFER: std::cell::RefCell<Vec<u64>> = std::cell::RefCell::new(vec![0; BUF / 8]);
 }
 
+/// ファイル番号から、容量を計上したフォルダの番号と、512 バイト単位の占有量を引く
+type Seen = HashMap<i64, (u32, u32)>;
+
 struct Ctx<'a> {
     opt: &'a Options,
     prog: &'a Progress,
     exclude: HashSet<String>,
     /// NTFS のときだけ使う、数え終えたファイル番号
-    seen: Option<Vec<Mutex<HashSet<i64>>>>,
+    seen: Option<Vec<Mutex<Seen>>>,
+    links: Mutex<Vec<RawLink>>,
+    /// 最後に割り当てたフォルダの番号
+    keys: AtomicU32,
     exts: Vec<Mutex<ExtMap>>,
     issues: Mutex<Vec<Issue>>,
-    dups: AtomicU64,
     id_order: bool,
 }
 
@@ -38,7 +45,7 @@ pub struct Output {
     pub root: Raw,
     pub exts: ExtMap,
     pub issues: Vec<Issue>,
-    pub dups: u64,
+    pub links: Vec<RawLink>,
 }
 
 pub fn scan(
@@ -56,7 +63,8 @@ pub fn scan(
         seen: ntfs.then(|| (0..SHARDS).map(|_| Mutex::default()).collect()),
         exts: (0..threads).map(|_| Mutex::default()).collect(),
         issues: Mutex::default(),
-        dups: AtomicU64::new(0),
+        links: Mutex::default(),
+        keys: AtomicU32::new(0),
         id_order: ntfs && id_order,
     };
     let slow = !opt.full_speed;
@@ -88,7 +96,7 @@ pub fn scan(
         root: raw,
         exts,
         issues: ctx.issues.into_inner().unwrap(),
-        dups: ctx.dups.into_inner(),
+        links: ctx.links.into_inner().unwrap(),
     })
 }
 
@@ -191,6 +199,9 @@ fn visit(ctx: &Ctx, path: &str, name: &str, root: bool) -> io::Result<Raw> {
     let mut node = Raw::dir(name);
     let mut subdirs: Vec<(i64, String)> = vec![];
     let mut files: Vec<(String, u64, u64)> = vec![];
+    let mut links = vec![];
+    let key = ctx.keys.fetch_add(1, Relaxed) + 1;
+    node.key = key;
     let (mut seen_files, mut seen_bytes, mut dense) = (0u64, 0u64, false);
 
     let result = list(path, root, |e| {
@@ -212,15 +223,26 @@ fn visit(ctx: &Ctx, path: &str, name: &str, root: bool) -> io::Result<Raw> {
         }
         seen_files += 1;
         seen_bytes += e.size;
-        let dup = e.id != 0
-            && ctx.seen.as_ref().is_some_and(|s| {
-                !s[(e.id as u64 % SHARDS as u64) as usize]
-                    .lock()
-                    .unwrap()
-                    .insert(e.id)
+        let counted = match &ctx.seen {
+            Some(s) if e.id != 0 => {
+                let mut m = s[(e.id as u64 % SHARDS as u64) as usize].lock().unwrap();
+                match m.entry(e.id) {
+                    Slot::Occupied(o) => Some(*o.get()),
+                    Slot::Vacant(v) => {
+                        v.insert((key, (e.alloc / 512) as u32));
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        if let Some((counted, units)) = counted {
+            links.push(RawLink {
+                file: e.id as u64,
+                counted,
+                other: key,
+                alloc: units as u64 * 512,
             });
-        if dup {
-            ctx.dups.fetch_add(1, Relaxed);
         } else {
             files.push((e.name, e.size, e.alloc));
         }
@@ -230,6 +252,9 @@ fn visit(ctx: &Ctx, path: &str, name: &str, root: bool) -> io::Result<Raw> {
         !dense
     });
 
+    if !links.is_empty() {
+        ctx.links.lock().unwrap().append(&mut links);
+    }
     let issue = |path: String, kind, detail: String| {
         ctx.issues
             .lock()

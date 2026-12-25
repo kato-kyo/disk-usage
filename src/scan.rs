@@ -173,6 +173,9 @@ pub fn run(input: &str, opt: &Options, prog: &Progress) -> Result<Scan, String> 
     }
     let mut issues = out.issues;
     issues.sort_by(|a, b| a.path.cmp(&b.path));
+    let dups = out.links.len() as u64;
+    let (mut nodes, keys) = flatten_keys(out.root);
+    let links = crate::links::apply(&mut nodes, &keys, out.links);
     Ok(Scan {
         root,
         method: method.into(),
@@ -185,11 +188,12 @@ pub fn run(input: &str, opt: &Options, prog: &Progress) -> Result<Scan, String> 
             .filter(|_| !opt.shallow)
             .and(drive)
             .map(|d| d.total - d.free),
-        hardlink_dups: out.dups,
+        hardlink_dups: dups,
+        links: Some(links),
         shallow: opt.shallow,
         note,
         exts: ext_vec(out.exts),
         issues,
-        nodes: flatten(out.root),
+        nodes,
     })
 }

@@ -344,13 +344,14 @@ fn show(s: &Scan, v: &View) -> Result<(), String> {
     }
     if v.cleanup {
         o += "\n■ 整理候補（名前からの推定。消す前に中身を確認してください）\n";
+        o += &format!("{}\n", cleanup::caution(s));
         let all = cleanup::find(s);
         for k in cleanup::Kind::ALL {
             let ids: Vec<u32> = all.iter().filter(|c| c.kind == k).map(|c| c.id).collect();
             if ids.is_empty() {
                 continue;
             }
-            let sum = ids.iter().map(|&i| s.nodes[i as usize].alloc).sum();
+            let sum = ids.iter().map(|&i| cleanup::gain(s, i)).sum();
             o += &format!(
                 "[{}] {}  {} か所: {}\n",
                 k.label(),
@@ -360,7 +361,24 @@ fn show(s: &Scan, v: &View) -> Result<(), String> {
             );
             for &i in ids.iter().take(v.top) {
                 if s.nodes[i as usize].alloc >= v.min_size {
-                    o += &format!("{:>10}  {}\n", human(s.nodes[i as usize].alloc), s.path(i));
+                    let n = &s.nodes[i as usize];
+                    o += &format!("{:>10}  {}", human(cleanup::gain(s, i)), s.path(i));
+                    if n.shared > 0 {
+                        o += &format!(
+                            "  （占有量 {} のうち {} は共有）",
+                            human(n.alloc),
+                            human(n.shared)
+                        );
+                    }
+                    o.push('\n');
+                    for (to, n) in s
+                        .shared_with(i)
+                        .into_iter()
+                        .take(3)
+                        .filter(|x| x.1 >= 1 << 20)
+                    {
+                        o += &format!("{:>14}共有先 {:>10}  {}\n", "", human(n), s.path(to));
+                    }
                 }
             }
         }
@@ -466,7 +484,7 @@ fn show_json(s: &Scan, v: &View) -> Result<(), String> {
     if v.cleanup {
         j["cleanup"] = cleanup::find(s)
             .into_iter()
-            .map(|c| json!({ "path": s.path(c.id), "alloc": s.nodes[c.id as usize].alloc, "kind": c.kind.label() }))
+            .map(|c| json!({ "path": s.path(c.id), "alloc": s.nodes[c.id as usize].alloc, "freeable": s.freeable(c.id), "kind": c.kind.label() }))
             .collect();
     }
     if v.issues {

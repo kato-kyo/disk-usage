@@ -1,6 +1,6 @@
 [package]
 name = "disk-usage"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Windows ディスク使用量アナライザ（読み取り専用）"
 default-run = "disk-usage"

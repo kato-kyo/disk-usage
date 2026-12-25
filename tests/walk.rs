@@ -230,3 +230,68 @@ fn loads_old_format() {
     let s = Scan::load(&f).unwrap();
     assert_eq!((s.nodes[0].size, s.nodes[0].small.alloc), (7, 8));
 }
+
+#[test]
+fn shared_by_hard_links() {
+    let d = fixture("links");
+    for p in ["cache/x", "envs/a/lib", "envs/b/lib"] {
+        fs::create_dir_all(d.join(p)).unwrap();
+    }
+    let big = |p: &str, kb: usize| fs::write(d.join(p), vec![1; kb << 10]).unwrap();
+    let link = |a: &str, b: &str| fs::hard_link(d.join(a), d.join(b)).unwrap();
+    big("cache/x/only", 100);
+    big("cache/x/both", 200);
+    link("cache/x/both", "envs/a/lib/both");
+    link("cache/x/both", "envs/b/lib/both");
+    // 同じフォルダの中だけで共有しているものは、まとめて消せば空く
+    big("cache/x/inside", 400);
+    link("cache/x/inside", "cache/inside");
+
+    // 1 スレッドなら名前順に調べるので、容量は cache 側に計上される
+    let o = Options {
+        threads: Some(1),
+        id_order: Some(false),
+        ..opts()
+    };
+    let s = scan(&d, &o);
+    let id = |n: &str| s.nodes.iter().position(|x| &*x.name == n).unwrap() as u32;
+    let kb = |n: &str| s.freeable(id(n)).unwrap() >> 10;
+    assert_eq!(kb("cache"), 500);
+    assert_eq!(s.nodes[id("cache") as usize].shared >> 10, 200);
+    assert_eq!(
+        s.nodes[id("x") as usize].alloc - s.nodes[id("x") as usize].shared,
+        s.freeable(id("x")).unwrap()
+    );
+    assert_eq!(s.nodes[0].shared, 0, "全体を消せばすべて空く");
+    let to: Vec<_> = s
+        .shared_with(id("cache"))
+        .into_iter()
+        .map(|(i, n)| (s.path(i), n >> 10))
+        .collect();
+    assert_eq!(to.len(), 2);
+    assert!(
+        to.iter()
+            .all(|(p, n)| *n == 200 && (p.ends_with("envs\\a") || p.ends_with("envs\\b"))),
+        "{to:?}"
+    );
+    assert!(
+        s.freeable_text(id("cache")).starts_with("最大"),
+        "フォルダだけの調査では確定しない"
+    );
+
+    // 計上していない側から見ても、共有先が分かる
+    let a = s.shared_with(id("a"));
+    assert!(
+        a.iter()
+            .any(|(i, n)| s.path(*i).contains("cache") && n >> 10 == 200),
+        "{a:?}"
+    );
+
+    // どの順で調べても、消して空く量の合計は変わらない
+    for _ in 0..5 {
+        let s = scan(&d, &opts());
+        assert_eq!(s.nodes[0].shared, 0);
+        let c = s.nodes.iter().position(|x| &*x.name == "cache").unwrap() as u32;
+        assert_eq!(s.freeable(c).unwrap() >> 10, 500);
+    }
+}

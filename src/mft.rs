@@ -1,4 +1,5 @@
 //! NTFS の管理表 (MFT) をボリュームから直接読む方式。管理者権限が必要。
+use crate::links::RawLink;
 use crate::model::*;
 use crate::scan::{Options, Progress};
 use crate::walk::{NAME_SURROGATE, Output};
@@ -130,7 +131,8 @@ const EMPTY: Rec = Rec {
 struct Table {
     recs: Vec<Rec>,
     names: String,
-    dups: u64,
+    /// 2 つ目以降のハードリンクの (レコード番号, 親フォルダ)
+    links: Vec<(u32, u32)>,
     /// 書き込みの途中などで読めなかったレコード数
     torn: u64,
 }
@@ -140,7 +142,7 @@ impl Table {
         Table {
             recs: vec![EMPTY; n],
             names: String::new(),
-            dups: 0,
+            links: vec![],
             torn: 0,
         }
     }
@@ -182,7 +184,7 @@ impl Table {
                         continue; // 8.3 形式の別名
                     }
                     if r.parent != NONE {
-                        self.dups += 1; // 2 つ目以降のハードリンク
+                        self.links.push((target as u32, (p & REF_MASK) as u32));
                         continue;
                     }
                     let at = self.names.len();
@@ -228,6 +230,19 @@ impl Table {
         &self.names[r.name_at as usize..r.name_at as usize + r.name_len as usize]
     }
 
+    fn raw_links(&self) -> Vec<RawLink> {
+        let one = |&(i, other): &(u32, u32)| {
+            let r = &self.recs[i as usize];
+            RawLink {
+                file: i as u64,
+                counted: r.parent,
+                other,
+                alloc: r.alloc,
+            }
+        };
+        self.links.iter().map(one).collect()
+    }
+
     fn build(&self, root_name: &str, keep_min: u64) -> (Raw, ExtMap) {
         // 親ごとの子を 1 本の配列に並べる
         let n = self.recs.len();
@@ -261,6 +276,7 @@ impl Table {
         fn go(b: &mut B, i: usize, name: &str) -> Raw {
             let mut node = Raw::dir(name);
             node.alloc = b.t.recs[i].alloc;
+            node.key = i as u32;
             let kids = b.kids;
             for &k in &kids[b.start[i] as usize..b.start[i + 1] as usize] {
                 let r = b.t.recs[k as usize];
@@ -523,7 +539,7 @@ fn scan_inner(letter: char, opt: &Options, prog: &Progress) -> Result<Output, St
         root,
         exts,
         issues,
-        dups: table.dups,
+        links: table.raw_links(),
     })
 }
 
@@ -672,7 +688,12 @@ mod tests {
         assert_eq!(raw.files, 4);
         assert_eq!(raw.size, 5000 + (1 << 30) + 40000 + 5);
         assert_eq!(raw.alloc, 8192 + 4096 + 40960);
-        assert_eq!(t.dups, 1);
+        let l = t.raw_links();
+        assert_eq!(l.len(), 1);
+        assert_eq!(
+            (l[0].file, l[0].counted, l[0].other, l[0].alloc),
+            (21, 20, 5, 8192)
+        );
         assert_eq!(exts["mp4"], (1, 5000, 8192));
         let dir = raw
             .children

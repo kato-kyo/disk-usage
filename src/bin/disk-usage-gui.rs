@@ -858,7 +858,7 @@ impl App {
 
     fn cleanup(&mut self, ui: &mut Ui) {
         let Some(s) = &self.scan else { return };
-        let size = |c: &Candidate| s.nodes[c.id as usize].alloc;
+        let size = |c: &Candidate| cleanup::gain(s, c.id);
         ui.horizontal_wrapped(|ui| {
             let sum = human(self.cleanup.iter().map(size).sum());
             ui.selectable_value(&mut self.kind, None, format!("すべて  {sum}"));
@@ -879,7 +879,14 @@ impl App {
             Kind::advice,
         );
         ui.label(RichText::new(advice).weak());
+        ui.label(RichText::new(cleanup::caution(s)).weak());
         ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            for (w, t) in [(100.0, "空く見込み"), (80.0, "占有量"), (110.0, "種類")] {
+                ui.add_sized([w, 18.0], egui::Label::new(RichText::new(t).weak()));
+            }
+            ui.label(RichText::new("場所").weak());
+        });
         let rows: Vec<Candidate> = self
             .cleanup
             .iter()
@@ -898,7 +905,9 @@ impl App {
                 for c in &rows[range] {
                     ui.horizontal(|ui| {
                         ui.set_height(20.0);
-                        ui.add_sized([80.0, 20.0], egui::Label::new(human(size(c))));
+                        ui.add_sized([100.0, 20.0], egui::Label::new(s.freeable_text(c.id)));
+                        let alloc = human(s.nodes[c.id as usize].alloc);
+                        ui.add_sized([80.0, 20.0], egui::Label::new(RichText::new(alloc).weak()));
                         ui.add_sized(
                             [110.0, 20.0],
                             egui::Label::new(RichText::new(c.kind.label()).weak()),
@@ -911,7 +920,10 @@ impl App {
                             go = Some(c.id);
                         }
                         item_menu(&r, s, c.id);
-                        r.on_hover_text(c.kind.advice());
+                        r.on_hover_ui(|ui| {
+                            details(ui, s, c.id);
+                            ui.label(c.kind.advice());
+                        });
                     });
                 }
             },
@@ -1146,6 +1158,16 @@ fn details(ui: &mut Ui, s: &Scan, id: u32) {
     if n.is_dir() {
         ui.label(format!("{} ファイル", commas(n.files)));
     }
+    if n.shared > 0 {
+        ui.label(format!(
+            "空く見込み {}（{} はほかと共有）",
+            s.freeable_text(id),
+            human(n.shared)
+        ));
+        for (to, n) in s.shared_with(id).into_iter().take(3) {
+            ui.label(RichText::new(format!("共有先 {}  {}", human(n), s.path(to))).weak());
+        }
+    }
 }
 
 fn item_menu(r: &egui::Response, s: &Scan, id: u32) {
@@ -1371,6 +1393,7 @@ mod tests {
             keep_min: 1000,
             volume_used: Some(2 << 30),
             hardlink_dups: 0,
+            links: None,
             shallow: false,
             note: None,
             exts: vec![ExtStat {

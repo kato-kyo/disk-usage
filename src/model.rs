@@ -32,6 +32,8 @@ pub struct Raw {
     pub files: u64,
     pub flags: u8,
     pub small: Small,
+    /// 走査中にフォルダを見分ける番号。0 は番号なし
+    pub key: u32,
     pub children: Vec<Raw>,
 }
 
@@ -78,6 +80,9 @@ impl Raw {
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
+    /// 外のフォルダとハードリンクで共有していて、消しても空かない量
+    #[serde(rename = "h", default, skip_serializing_if = "is_default")]
+    pub shared: u64,
     // 件数が多いので、保存時は項目名を短くし、空の値を省く
     #[serde(rename = "n", alias = "name")]
     pub name: Box<str>,
@@ -212,6 +217,9 @@ pub struct Scan {
     /// ドライブ全体を調べたときの、OS が報告する使用量
     pub volume_used: Option<u64>,
     pub hardlink_dups: u64,
+    /// ハードリンクの共有先。調べていない古い結果では None
+    #[serde(default)]
+    pub links: Option<Vec<crate::links::Link>>,
     /// 直下だけを調べた結果か
     #[serde(default)]
     pub shallow: bool,
@@ -224,7 +232,12 @@ pub struct Scan {
 }
 
 /// 入れ子の木を、兄弟が連続して並ぶ配列に変換する
-pub fn flatten(mut root: Raw) -> Vec<Node> {
+pub fn flatten(root: Raw) -> Vec<Node> {
+    flatten_keys(root).0
+}
+
+/// `Raw::key` から配列の位置を引く表も返す
+pub fn flatten_keys(mut root: Raw) -> (Vec<Node>, HashMap<u32, u32>) {
     fn node(r: &mut Raw, parent: u32) -> Node {
         Node {
             name: std::mem::take(&mut r.name),
@@ -236,8 +249,10 @@ pub fn flatten(mut root: Raw) -> Vec<Node> {
             files: r.files,
             flags: r.flags,
             small: r.small,
+            shared: 0,
         }
     }
+    let mut keys = HashMap::from([(root.key, 0)]);
     let mut out = vec![node(&mut root, 0)];
     let mut queue = std::collections::VecDeque::from([(0u32, root.children)]);
     while let Some((id, children)) = queue.pop_front() {
@@ -246,12 +261,15 @@ pub fn flatten(mut root: Raw) -> Vec<Node> {
         for mut c in children {
             let cid = out.len() as u32;
             out.push(node(&mut c, id));
+            if c.key != 0 {
+                keys.insert(c.key, cid);
+            }
             if !c.children.is_empty() {
                 queue.push_back((cid, c.children));
             }
         }
     }
-    out
+    (out, keys)
 }
 
 pub fn ext_vec(map: ExtMap) -> Vec<ExtStat> {
@@ -412,6 +430,7 @@ mod tests {
             keep_min: 1000,
             volume_used: None,
             hardlink_dups: 0,
+            links: None,
             shallow: false,
             note: None,
             exts: vec![],

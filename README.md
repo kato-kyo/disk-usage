@@ -24,9 +24,16 @@ disk-usage scan D: --shallow                   # 直下だけを調べる
 disk-usage scan F: --skip-small                # 細かいファイルが多い場所をスキップ
 disk-usage scan F: --exclude backup --json     # 名前で除外し、JSON で出力
 disk-usage scan F: --save f.scan.json          # 保存
+disk-usage show F: --cleanup                   # 整理の候補を表示
 disk-usage show F:                             # 前回の結果を表示（スキャンしない）
 disk-usage show f.scan.json --issues           # 保存した結果を表示
 ```
+
+## 整理候補
+
+一時ファイル、キャッシュ、作り直せるもの、ログ、Windows の設定で減らすものを、フォルダ名とファイル名から推定して示します。
+1MB 以上のものだけが対象です。`Windows` と `Program Files` の中は、一部の決まった場所以外を候補にしません。
+推定なので、消す前に中身を確認してください。このツールは削除を行いません。
 
 ## 前回の結果
 

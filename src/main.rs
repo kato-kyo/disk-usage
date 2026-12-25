@@ -1,5 +1,6 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use disk_usage::cache;
+use disk_usage::cleanup;
 use disk_usage::model::*;
 use disk_usage::scan::{self, Mode, Options, Progress};
 use disk_usage::win;
@@ -107,6 +108,9 @@ struct View {
     /// スキップした場所や読めなかった場所をすべて表示する
     #[arg(long)]
     issues: bool,
+    /// 一時ファイルやキャッシュなど、整理の候補を表示する
+    #[arg(long)]
+    cleanup: bool,
 }
 
 fn main() {
@@ -338,6 +342,29 @@ fn show(s: &Scan, v: &View) -> Result<(), String> {
             commas(e.files)
         );
     }
+    if v.cleanup {
+        o += "\n■ 整理候補（名前からの推定。消す前に中身を確認してください）\n";
+        let all = cleanup::find(s);
+        for k in cleanup::Kind::ALL {
+            let ids: Vec<u32> = all.iter().filter(|c| c.kind == k).map(|c| c.id).collect();
+            if ids.is_empty() {
+                continue;
+            }
+            let sum = ids.iter().map(|&i| s.nodes[i as usize].alloc).sum();
+            o += &format!(
+                "[{}] {}  {} か所: {}\n",
+                k.label(),
+                human(sum),
+                ids.len(),
+                k.advice()
+            );
+            for &i in ids.iter().take(v.top) {
+                if s.nodes[i as usize].alloc >= v.min_size {
+                    o += &format!("{:>10}  {}\n", human(s.nodes[i as usize].alloc), s.path(i));
+                }
+            }
+        }
+    }
     let counts = count_issues(s);
     if !counts.is_empty() {
         o += "\n■ 数えていない場所\n";
@@ -436,6 +463,12 @@ fn show_json(s: &Scan, v: &View) -> Result<(), String> {
         "dirs": dirs(s, 0, 1, v), "top_files": files, "exts": s.exts.iter().take(v.top).collect::<Vec<_>>(),
         "issue_count": s.issues.len(), "note": s.note,
     });
+    if v.cleanup {
+        j["cleanup"] = cleanup::find(s)
+            .into_iter()
+            .map(|c| json!({ "path": s.path(c.id), "alloc": s.nodes[c.id as usize].alloc, "kind": c.kind.label() }))
+            .collect();
+    }
     if v.issues {
         j["issues"] = json!(s.issues);
     }

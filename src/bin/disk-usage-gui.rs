@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 use disk_usage::cache;
+use disk_usage::cleanup::{self, Candidate, Kind};
 use disk_usage::model::*;
 use disk_usage::scan::{self, Mode, Options, Progress};
 use disk_usage::win;
@@ -44,6 +45,7 @@ struct Running {
 enum Tab {
     Map,
     Files,
+    Cleanup,
     Exts,
     Issues,
 }
@@ -61,6 +63,9 @@ struct App {
     message: String,
     scan: Option<Scan>,
     top_files: Vec<u32>,
+    cleanup: Vec<Candidate>,
+    /// 整理候補の絞り込み。None はすべて
+    kind: Option<Kind>,
     expanded: HashSet<u32>,
     selected: u32,
     rows: Vec<Row>,
@@ -127,6 +132,8 @@ impl App {
             message: String::new(),
             scan: None,
             top_files: vec![],
+            cleanup: vec![],
+            kind: None,
             expanded: HashSet::new(),
             selected: 0,
             rows: vec![],
@@ -222,6 +229,8 @@ impl App {
 
     fn set_scan(&mut self, s: Scan) {
         self.top_files = s.top_files(500);
+        self.cleanup = cleanup::find(&s);
+        self.kind = None;
         self.path = s.root.clone();
         self.expanded = HashSet::from([0]);
         self.selected = 0;
@@ -847,6 +856,71 @@ impl App {
         }
     }
 
+    fn cleanup(&mut self, ui: &mut Ui) {
+        let Some(s) = &self.scan else { return };
+        let size = |c: &Candidate| s.nodes[c.id as usize].alloc;
+        ui.horizontal_wrapped(|ui| {
+            let sum = human(self.cleanup.iter().map(size).sum());
+            ui.selectable_value(&mut self.kind, None, format!("すべて  {sum}"));
+            for k in Kind::ALL {
+                let sum: u64 = self.cleanup.iter().filter(|c| c.kind == k).map(size).sum();
+                if sum > 0 {
+                    ui.selectable_value(
+                        &mut self.kind,
+                        Some(k),
+                        format!("{}  {}", k.label(), human(sum)),
+                    )
+                    .on_hover_text(k.advice());
+                }
+            }
+        });
+        let advice = self.kind.map_or(
+            "名前からの推定です。消す前に、右クリックの「エクスプローラーで表示」で中身を確認してください",
+            Kind::advice,
+        );
+        ui.label(RichText::new(advice).weak());
+        ui.add_space(4.0);
+        let rows: Vec<Candidate> = self
+            .cleanup
+            .iter()
+            .copied()
+            .filter(|c| self.kind.is_none_or(|k| c.kind == k))
+            .collect();
+        if rows.is_empty() {
+            ui.label("見つかりませんでした");
+        }
+        let mut go = None;
+        egui::ScrollArea::vertical().auto_shrink(false).show_rows(
+            ui,
+            20.0,
+            rows.len(),
+            |ui, range| {
+                for c in &rows[range] {
+                    ui.horizontal(|ui| {
+                        ui.set_height(20.0);
+                        ui.add_sized([80.0, 20.0], egui::Label::new(human(size(c))));
+                        ui.add_sized(
+                            [110.0, 20.0],
+                            egui::Label::new(RichText::new(c.kind.label()).weak()),
+                        );
+                        let r = ui.add(
+                            egui::Button::selectable(c.id == self.selected, s.path(c.id))
+                                .truncate(),
+                        );
+                        if r.clicked() {
+                            go = Some(c.id);
+                        }
+                        item_menu(&r, s, c.id);
+                        r.on_hover_text(c.kind.advice());
+                    });
+                }
+            },
+        );
+        if let Some(id) = go {
+            self.reveal(id);
+        }
+    }
+
     fn exts(&self, ui: &mut Ui) {
         let Some(s) = &self.scan else { return };
         let max = s.exts.first().map_or(1, |e| e.alloc.max(1));
@@ -936,6 +1010,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Map, "マップ");
                 ui.selectable_value(&mut self.tab, Tab::Files, "大きいファイル");
+                ui.selectable_value(&mut self.tab, Tab::Cleanup, "整理候補");
                 ui.selectable_value(&mut self.tab, Tab::Exts, "拡張子");
                 ui.selectable_value(
                     &mut self.tab,
@@ -947,6 +1022,7 @@ impl App {
             match self.tab {
                 Tab::Map => self.map(ui),
                 Tab::Files => self.files(ui),
+                Tab::Cleanup => self.cleanup(ui),
                 Tab::Exts => self.exts(ui),
                 Tab::Issues => self.issues(ui),
             }
@@ -1278,6 +1354,7 @@ mod tests {
         let mut deep = Raw::dir("deep");
         deep.add_file("movie.mp4", 900 << 20, 900 << 20, 1000);
         deep.add_file("tiny.txt", 5, 4096, 5000);
+        deep.add_file("old.log", 300 << 20, 300 << 20, 1000);
         deep.finish();
         let mut a = Raw::dir("alpha");
         a.children.push(deep);
@@ -1411,6 +1488,16 @@ mod tests {
         u.click(p);
         assert_eq!(u.app.selected, movie);
         assert!(u.app.expanded.contains(&alpha) && u.app.expanded.contains(&deep));
+
+        // 整理候補から選ぶと、ツリーで表示される
+        let p = u.find("整理候補");
+        u.click(p);
+        let p = u.find("ログ・ダンプ  300.0 MB");
+        u.click(p);
+        assert_eq!(u.app.kind, Some(Kind::Log));
+        let p = u.find("Q:\\alpha\\deep\\old.log");
+        u.click(p);
+        assert_eq!(u.app.selected, id(&u.app, "old.log"));
 
         // マップの「上へ」で親フォルダに移る
         let p = u.find("マップ");

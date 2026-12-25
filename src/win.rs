@@ -163,11 +163,26 @@ pub struct Drive {
     pub free: u64,
 }
 
+/// ネットワークドライブまたは UNC パスか。相手先への通信は発生しない
+pub fn is_network(path: &str) -> bool {
+    const DRIVE_REMOTE: u32 = 4;
+    match path.as_bytes() {
+        [b'\\', b'\\', ..] => true,
+        [l, b':', ..] => {
+            let root = wide(&format!("{}:\\", *l as char));
+            unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+        }
+        _ => false,
+    }
+}
+
+/// ネットワークドライブを除くドライブ文字
 pub fn drive_letters() -> Vec<char> {
     let mask = unsafe { GetLogicalDrives() };
     (0..26u8)
         .filter(|i| mask & (1 << i) != 0)
         .map(|i| (b'A' + i) as char)
+        .filter(|l| !is_network(&format!("{l}:\\")))
         .collect()
 }
 
@@ -215,5 +230,7 @@ mod tests {
         assert_eq!(drive_root("D:\\"), Some('D'));
         assert_eq!(drive_root("D:\\a"), None);
         assert!(normalize(" ").is_err());
+        assert!(is_network(r"\\srv\share"));
+        assert!(!is_network("C:\\"));
     }
 }

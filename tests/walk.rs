@@ -111,6 +111,8 @@ fn skip_small() {
 fn errors() {
     let p = Progress::default();
     assert!(run(r"C:\no-such-folder-xyz", &opts(), &p).is_err());
+    let e = run(r"\\server\share", &opts(), &p).unwrap_err();
+    assert!(e.contains("対象外"), "{e}");
     assert!(
         run(
             r"C:\Windows",

@@ -104,6 +104,9 @@ impl Progress {
 
 pub fn run(input: &str, opt: &Options, prog: &Progress) -> Result<Scan, String> {
     let root = win::normalize(input)?;
+    if win::is_network(&root) {
+        return Err(format!("{root} はネットワーク上の場所のため、対象外です"));
+    }
     let start = Instant::now();
     let letter = root
         .as_bytes()

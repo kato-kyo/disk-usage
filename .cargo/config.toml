@@ -1,0 +1,3 @@
+# C:/F: は空きが少ないため、生成物は D: に出す
+[build]
+target-dir = "D:/_build/disk-usage"

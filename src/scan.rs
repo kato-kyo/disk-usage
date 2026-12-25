@@ -1,0 +1,162 @@
+//! 方式の選択と、結果の組み立て
+use crate::model::*;
+use crate::win::{self, Media};
+use crate::{mft, walk};
+use std::collections::HashSet;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+/// `skip_small` のとき開かない、細かいファイルが集まりやすいフォルダ
+pub const SMALL_FILE_DIRS: &[&str] = &[
+    "node_modules",
+    ".git",
+    ".svn",
+    ".hg",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "site-packages",
+    ".pnpm-store",
+    ".gradle",
+    ".cache",
+    "winsxs",
+    "servicing",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// 可能なら MFT、だめなら列挙
+    Auto,
+    Mft,
+    Walk,
+}
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub mode: Mode,
+    /// これ未満のファイルは名前を保持せず、フォルダごとの合計にまとめる
+    pub keep_min: u64,
+    pub skip_small: bool,
+    /// 同じフォルダでこの件数を読み、平均が `dense_avg` 未満なら打ち切る
+    pub dense_count: u64,
+    pub dense_avg: u64,
+    pub exclude: Vec<String>,
+    pub threads: Option<usize>,
+    pub full_speed: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            mode: Mode::Auto,
+            keep_min: 1 << 20,
+            skip_small: false,
+            dense_count: 2000,
+            dense_avg: 64 << 10,
+            exclude: vec![],
+            threads: None,
+            full_speed: false,
+        }
+    }
+}
+
+impl Options {
+    pub fn exclude_names(&self) -> HashSet<String> {
+        let mut s: HashSet<String> = self
+            .exclude
+            .iter()
+            .map(|x| x.trim().to_lowercase())
+            .filter(|x| !x.is_empty())
+            .collect();
+        if self.skip_small {
+            s.extend(SMALL_FILE_DIRS.iter().map(|x| x.to_string()));
+        }
+        s
+    }
+}
+
+#[derive(Default)]
+pub struct Progress {
+    pub files: AtomicU64,
+    pub bytes: AtomicU64,
+    /// MFT 方式の進み具合（千分率）
+    pub permille: AtomicU64,
+    pub cancel: AtomicBool,
+    current: Mutex<String>,
+}
+
+impl Progress {
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Relaxed)
+    }
+    pub fn set_current(&self, p: &str) {
+        // 表示用なので、混み合っているときは諦める
+        if let Ok(mut c) = self.current.try_lock() {
+            c.clear();
+            c.push_str(p);
+        }
+    }
+    pub fn current(&self) -> String {
+        self.current.lock().unwrap().clone()
+    }
+}
+
+pub fn run(input: &str, opt: &Options, prog: &Progress) -> Result<Scan, String> {
+    let root = win::normalize(input)?;
+    let start = Instant::now();
+    let letter = root
+        .as_bytes()
+        .get(1)
+        .filter(|&&b| b == b':')
+        .map(|_| root.as_bytes()[0] as char);
+    let whole = win::drive_root(&root);
+    let drive = letter.and_then(win::drive);
+    let ntfs = drive.as_ref().is_some_and(|d| d.fs == "NTFS");
+
+    let can_mft = whole.is_some() && ntfs && win::is_admin();
+    if opt.mode == Mode::Mft && !can_mft {
+        return Err("MFT 方式には、NTFS ドライブ全体の指定（例: D:）と管理者権限が必要です".into());
+    }
+    let mut out = None;
+    if can_mft && opt.mode != Mode::Walk {
+        match mft::scan(whole.unwrap(), opt, prog) {
+            Ok(o) => out = Some((o, "mft")),
+            Err(e) if opt.mode == Mode::Mft || prog.cancelled() => return Err(e),
+            Err(_) => {}
+        }
+    }
+    let (out, method) = match out {
+        Some(o) => o,
+        None => {
+            let auto = match drive.as_ref().map(|d| d.media) {
+                Some(Media::Ssd) => std::thread::available_parallelism()
+                    .map_or(4, |n| n.get())
+                    .min(8),
+                Some(Media::Hdd) => 1,
+                _ => 2,
+            };
+            let threads = opt.threads.unwrap_or(auto).clamp(1, 64);
+            (walk::scan(&root, threads, ntfs, opt, prog)?, "walk")
+        }
+    };
+    if prog.cancelled() {
+        return Err("中止しました".into());
+    }
+    let mut issues = out.issues;
+    issues.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(Scan {
+        root,
+        method: method.into(),
+        unix_time: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+        elapsed_ms: start.elapsed().as_millis() as u64,
+        keep_min: opt.keep_min,
+        volume_used: whole.and(drive).map(|d| d.total - d.free),
+        hardlink_dups: out.dups,
+        exts: ext_vec(out.exts),
+        issues,
+        nodes: flatten(out.root),
+    })
+}

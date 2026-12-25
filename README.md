@@ -17,8 +17,21 @@ disk-usage scan D: --shallow                   # 直下だけを調べる
 disk-usage scan F: --skip-small                # 細かいファイルが多い場所をスキップ
 disk-usage scan F: --exclude backup --json     # 名前で除外し、JSON で出力
 disk-usage scan F: --save f.scan.json          # 保存
+disk-usage show F:                             # 前回の結果を表示（スキャンしない）
 disk-usage show f.scan.json --issues           # 保存した結果を表示
 ```
+
+## 前回の結果
+
+スキャンの結果は `%LOCALAPPDATA%\disk-usage` に自動で保存します。GUI は起動時に最後の結果を、
+ドライブを選んだときにそのドライブの前回の結果を表示し、いつのデータかも示します。
+調べた場所ごとに最新の 1 件だけを残し、20 か所を超えると古いものから消します。
+「直下のみ」の結果は保存しません。
+
+保存するのは、フォルダ名、1MB 以上（`--keep-min`）のファイル名、サイズなどです。ファイルの中身は含みません。
+Windows の DPAPI で暗号化するため、この PC の自分のアカウントでしか開けません。
+保存しない設定と消去は、GUI の左下にあります。CLI では `scan --no-store` と `forget` です。
+「保存…」と `--save` で書き出すファイルは、ほかの PC でも開けるように暗号化しません。
 
 ## 読み取り方式
 

@@ -39,6 +39,63 @@ pub fn open(path: &[u16], access: u32, flags: u32) -> io::Result<Handle> {
     }
 }
 
+/// この PC の、このユーザーだけが元に戻せる形に暗号化する（DPAPI）
+pub fn protect(data: &[u8]) -> io::Result<Vec<u8>> {
+    dpapi(data, true)
+}
+
+pub fn unprotect(data: &[u8]) -> io::Result<Vec<u8>> {
+    dpapi(data, false)
+}
+
+fn dpapi(data: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
+    use windows_sys::Win32::Security::Cryptography::*;
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: u32::try_from(data.len()).map_err(io::Error::other)?,
+        pbData: data.as_ptr() as *mut u8,
+    };
+    let mut out: CRYPT_INTEGER_BLOB = unsafe { std::mem::zeroed() };
+    let flags = CRYPTPROTECT_UI_FORBIDDEN;
+    let ok = unsafe {
+        if encrypt {
+            CryptProtectData(&input, null(), null(), null(), null(), flags, &mut out)
+        } else {
+            CryptUnprotectData(&input, null_mut(), null(), null(), null(), flags, &mut out)
+        }
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let v = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) }.to_vec();
+    unsafe { LocalFree(out.pbData as _) };
+    Ok(v)
+}
+
+/// UNIX 時刻を「2026/12/25 09:43」の形にする
+pub fn local_time(unix: u64) -> String {
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    // FILETIME は 1601 年からの 100 ナノ秒単位
+    let t = unix
+        .saturating_add(11_644_473_600)
+        .saturating_mul(10_000_000);
+    let ft = FILETIME {
+        dwLowDateTime: t as u32,
+        dwHighDateTime: (t >> 32) as u32,
+    };
+    let (mut utc, mut l): (SYSTEMTIME, SYSTEMTIME) = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        FileTimeToSystemTime(&ft, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTime(null(), &utc, &mut l) != 0
+    };
+    if !ok {
+        return "日時不明".into();
+    }
+    format!(
+        "{}/{:02}/{:02} {:02}:{:02}",
+        l.wYear, l.wMonth, l.wDay, l.wHour, l.wMinute
+    )
+}
+
 pub fn is_admin() -> bool {
     unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
 }

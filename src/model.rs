@@ -11,6 +11,10 @@ pub const SKIPPED: u8 = 8;
 /// 「直下のみ」のため開いていない
 pub const UNSCANNED: u8 = 16;
 
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
 /// 個別に保持しない小さなファイルの合計
 #[derive(Clone, Copy, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Small {
@@ -74,14 +78,59 @@ impl Raw {
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
+    // 件数が多いので、保存時は項目名を短くし、空の値を省く
+    #[serde(rename = "n", alias = "name")]
     pub name: Box<str>,
+    #[serde(rename = "p", alias = "parent")]
     pub parent: u32,
+    #[serde(
+        rename = "i",
+        alias = "first",
+        default,
+        skip_serializing_if = "is_default"
+    )]
     pub first: u32,
+    #[serde(
+        rename = "c",
+        alias = "count",
+        default,
+        skip_serializing_if = "is_default"
+    )]
     pub count: u32,
+    #[serde(
+        rename = "s",
+        alias = "size",
+        default,
+        skip_serializing_if = "is_default"
+    )]
     pub size: u64,
+    #[serde(
+        rename = "a",
+        alias = "alloc",
+        default,
+        skip_serializing_if = "is_default"
+    )]
     pub alloc: u64,
+    #[serde(
+        rename = "f",
+        alias = "files",
+        default,
+        skip_serializing_if = "is_default"
+    )]
     pub files: u64,
+    #[serde(
+        rename = "g",
+        alias = "flags",
+        default,
+        skip_serializing_if = "is_default"
+    )]
     pub flags: u8,
+    #[serde(
+        rename = "m",
+        alias = "small",
+        default,
+        skip_serializing_if = "is_default"
+    )]
     pub small: Small,
 }
 
@@ -260,8 +309,17 @@ impl Scan {
 
     pub fn load(path: &std::path::Path) -> Result<Scan, String> {
         let f = std::fs::File::open(path).map_err(|e| format!("開けません: {e}"))?;
-        let s: Scan = serde_json::from_reader(std::io::BufReader::new(f))
+        let s = serde_json::from_reader(std::io::BufReader::new(f))
             .map_err(|e| format!("保存結果として読めません: {e}"))?;
+        Self::check(s)
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Result<Scan, String> {
+        let s = serde_json::from_slice(b).map_err(|e| format!("保存結果として読めません: {e}"))?;
+        Self::check(s)
+    }
+
+    fn check(s: Scan) -> Result<Scan, String> {
         // 壊れたファイルで範囲外参照や無限ループを起こさないための検査
         let n = s.nodes.len() as u64;
         let ok = n > 0

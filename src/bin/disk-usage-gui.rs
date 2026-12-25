@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+use disk_usage::cache;
 use disk_usage::model::*;
 use disk_usage::scan::{self, Mode, Options, Progress};
 use disk_usage::win;
@@ -20,7 +21,15 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Disk Usage",
         opts,
-        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, args)))),
+        Box::new(move |cc| {
+            let mut app = App::new(&cc.egui_ctx, args);
+            if app.running.is_none()
+                && let Some(s) = cache::dir().and_then(|d| cache::latest(&d))
+            {
+                app.set_scan(s);
+            }
+            Ok(Box::new(app))
+        }),
     )
 }
 
@@ -45,6 +54,7 @@ struct App {
     admin: bool,
     path: String,
     skip_small: bool,
+    store: bool,
     full_speed: bool,
     exclude: String,
     running: Option<Running>,
@@ -105,6 +115,7 @@ impl App {
             drives_rx: load_drives(ctx),
             admin: win::is_admin(),
             path: String::new(),
+            store: cache::dir().is_some_and(|d| cache::enabled(&d)),
             skip_small: args.iter().any(|a| a == "--skip-small"),
             full_speed: args.iter().any(|a| a == "--full-speed"),
             exclude: args
@@ -144,7 +155,14 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let (p, path, ctx) = (prog.clone(), self.path.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(scan::run(&path, &opt, &p));
+            let mut r = scan::run(&path, &opt, &p);
+            if let Ok(s) = &mut r
+                && !s.shallow
+                && let Some(Err(e)) = cache::dir().map(|d| cache::store(&d, s))
+            {
+                s.note = Some(format!("次回表示用の結果を保存できません: {e}"));
+            }
+            let _ = tx.send(r);
             ctx.request_repaint();
         });
         self.running = Some(Running {
@@ -181,6 +199,24 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else {
             self.message = "管理者としての起動が取り消されました".into();
+        }
+    }
+
+    /// ドライブを選ぶ。前回の結果があれば表示する
+    fn select_drive(&mut self, path: String) {
+        let root = win::normalize(&path).ok();
+        self.path = path;
+        self.message.clear();
+        if self
+            .scan
+            .as_ref()
+            .is_some_and(|s| Some(&s.root) == root.as_ref() && !s.shallow)
+        {
+            return;
+        }
+        match cache::dir().and_then(|d| cache::load(&d, &self.path)) {
+            Some(s) => self.set_scan(s),
+            None => self.scan = None,
         }
     }
 
@@ -290,7 +326,7 @@ impl App {
         });
         ui.add_space(4.0);
         // 下の設定欄の分を残し、ドライブが多いときは一覧だけをスクロールさせる
-        let room = (ui.available_height() - 190.0).max(80.0);
+        let room = (ui.available_height() - 250.0).max(80.0);
         let current = win::normalize(&self.path)
             .ok()
             .and_then(|p| p.chars().next());
@@ -306,7 +342,7 @@ impl App {
                 }
             });
         if let Some(p) = go {
-            self.path = p;
+            self.select_drive(p);
         }
 
         ui.add_space(8.0);
@@ -324,7 +360,38 @@ impl App {
                     .hint_text("カンマ区切り")
                     .desired_width(f32::INFINITY),
             );
+            ui.add_space(4.0);
+            if ui
+                .checkbox(&mut self.store, "結果を保存する")
+                .on_hover_text(
+                    "次からスキャンせずに表示できます。\n暗号化するので、この PC の自分のアカウントでしか開けません",
+                )
+                .changed()
+                && let Some(Err(e)) = cache::dir().map(|d| cache::set_enabled(&d, self.store))
+            {
+                self.store = !self.store;
+                self.message = format!("設定を変更できません: {e}");
+            }
+            if ui.button("保存データを消す…").clicked() {
+                self.forget();
+            }
         });
+    }
+
+    fn forget(&mut self) {
+        let yes = rfd::MessageDialog::new()
+            .set_title("Disk Usage")
+            .set_description("保存した前回の結果をすべて消します。調べたファイル自体は消えません。")
+            .set_buttons(rfd::MessageButtons::OkCancel)
+            .show();
+        if yes == rfd::MessageDialogResult::Ok
+            && let Some(d) = cache::dir()
+        {
+            self.message = match cache::clear(&d) {
+                Ok(n) => format!("{n} 件の保存データを消しました"),
+                Err(e) => format!("消せませんでした: {e}"),
+            };
+        }
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
@@ -425,9 +492,15 @@ impl App {
                 ui.add_space(10.0);
                 ui.label(RichText::new(format!("{} を調べています", self.path)).size(18.0));
             } else {
-                ui.label(
-                    RichText::new("調べる場所を選んで、「スキャン」を押してください").size(18.0),
-                );
+                let text = if self.path.is_empty() {
+                    "調べる場所を選んで、「スキャン」を押してください".to_string()
+                } else {
+                    format!(
+                        "{} の前回の結果はありません。「スキャン」を押してください",
+                        self.path
+                    )
+                };
+                ui.label(RichText::new(text).size(18.0));
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new("「直下のみ」は、サブフォルダを開かずに一覧だけを調べます")
@@ -504,6 +577,7 @@ impl App {
             folder_color(ui),
         );
 
+        ui.label(cache::taken_at(s));
         ui.horizontal(|ui| {
             ui.label(RichText::new("名前").weak());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

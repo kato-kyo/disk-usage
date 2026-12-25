@@ -168,3 +168,65 @@ fn shallow() {
     assert_eq!((s.nodes[0].files, s.nodes[0].size), (1, 1));
     assert!(s.shallow && s.nodes.len() == 2 && s.nodes[1].flags & UNSCANNED != 0);
 }
+
+#[test]
+fn cache_round_trip() {
+    use disk_usage::cache;
+    let d = fixture("cache");
+    let (src, store) = (d.join("src"), d.join("store"));
+    fs::create_dir_all(src.join("sub")).unwrap();
+    fs::write(src.join("sub/a.bin"), vec![1; 5000]).unwrap();
+    let path = src.to_str().unwrap();
+    assert!(cache::load(&store, path).is_none());
+
+    let s = scan(&src, &opts());
+    cache::store(&store, &s).unwrap();
+    // 大文字と小文字、末尾の区切りの違いは同じ場所とみなす
+    assert_eq!(
+        cache::load(&store, &format!("{}\\", path.to_uppercase())).unwrap(),
+        s
+    );
+    assert!(cache::load(&store, &format!("{path}\\sub")).is_none());
+
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let sub = scan(&src.join("sub"), &opts());
+    cache::store(&store, &sub).unwrap();
+    assert_eq!(cache::latest(&store).unwrap(), sub);
+    cache::store(&store, &s).unwrap();
+    assert_eq!(
+        fs::read_dir(&store).unwrap().count(),
+        2,
+        "同じ場所は上書きする"
+    );
+
+    // 名前が平文で残らず、壊れたファイルは無視する
+    for e in fs::read_dir(&store).unwrap() {
+        let p = e.unwrap().path();
+        let b = fs::read(&p).unwrap();
+        assert!(!b.windows(5).any(|w| w == b"a.bin" || w == b"nodes"));
+        fs::write(&p, &b[..b.len() - 1]).unwrap();
+    }
+    assert!(cache::latest(&store).is_none());
+
+    // 「保存しない」では書かず、消去しても設定は残る
+    cache::set_enabled(&store, false).unwrap();
+    fs::write(store.join("old.json"), b"{}").unwrap();
+    assert_eq!(cache::clear(&store).unwrap(), 3);
+    cache::store(&store, &s).unwrap();
+    assert!(!cache::enabled(&store) && cache::load(&store, path).is_none());
+    cache::set_enabled(&store, true).unwrap();
+    cache::store(&store, &s).unwrap();
+    assert!(cache::load(&store, path).is_some());
+}
+
+#[test]
+fn loads_old_format() {
+    let d = fixture("old");
+    let f = d.join("old.json");
+    let j = r#"{"root":"D:\\\\","method":"walk","unix_time":0,"elapsed_ms":0,"keep_min":1,"volume_used":null,
+        "hardlink_dups":0,"exts":[],"issues":[],"nodes":[{"name":"D:","parent":0,"first":0,"count":0,
+        "size":7,"alloc":8,"files":1,"flags":1,"small":{"files":1,"size":7,"alloc":8}}]}"#;
+    fs::write(&f, j).unwrap();
+    let s = Scan::load(&f).unwrap();
+    assert_eq!((s.nodes[0].size, s.nodes[0].small.alloc), (7, 8));
+}

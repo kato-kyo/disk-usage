@@ -1,4 +1,5 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use disk_usage::cache;
 use disk_usage::model::*;
 use disk_usage::scan::{self, Mode, Options, Progress};
 use disk_usage::win;
@@ -35,9 +36,12 @@ enum Cmd {
         #[arg(long, value_name = "FILE")]
         save: Option<PathBuf>,
     },
-    /// 保存した結果を表示する
+    /// 自動で保存した前回の結果をすべて消す
+    Forget,
+    /// 前回の結果、または保存した結果を表示する
     Show {
-        file: PathBuf,
+        /// 調べた場所（例: D:）か、--save で保存したファイル
+        target: String,
         #[command(flatten)]
         view: View,
     },
@@ -81,6 +85,9 @@ struct ScanArgs {
     /// 低優先度 I/O を使わない
     #[arg(long)]
     full_speed: bool,
+    /// 今回の結果を、次回の表示用に保存しない
+    #[arg(long)]
+    no_store: bool,
 }
 
 #[derive(Args)]
@@ -111,7 +118,21 @@ fn main() {
             view,
             save,
         } => run_scan(&path, scan, &view, save),
-        Cmd::Show { file, view } => Scan::load(&file).and_then(|s| show(&s, &view)),
+        Cmd::Forget => cache::dir()
+            .map_or(Ok(0), |d| cache::clear(&d))
+            .map(|n| println!("{n} 件の保存データを消しました"))
+            .map_err(|e| format!("消せませんでした: {e}")),
+        Cmd::Show { target, view } => {
+            let file = PathBuf::from(&target);
+            let scan = if file.is_file() {
+                Scan::load(&file)
+            } else {
+                cache::dir()
+                    .and_then(|d| cache::load(&d, &target))
+                    .ok_or(format!("{target} の前回の結果はありません"))
+            };
+            scan.and_then(|s| show(&s, &view))
+        }
     };
     if let Err(e) = r {
         eprintln!("エラー: {e}");
@@ -184,6 +205,7 @@ fn run_scan(path: &str, a: ScanArgs, view: &View, save: Option<PathBuf>) -> Resu
         full_speed: a.full_speed,
         ..Default::default()
     };
+    let no_store = a.no_store;
     let prog = Progress::default();
     let tty = std::io::stderr().is_terminal();
     let (tx, rx) = mpsc::channel();
@@ -215,6 +237,12 @@ fn run_scan(path: &str, a: ScanArgs, view: &View, save: Option<PathBuf>) -> Resu
         eprintln!(
             "注: mft 方式は全体を一度に読むため、スキップ指定は使っていません（--mode walk で有効）"
         );
+    }
+    if !no_store
+        && !scan.shallow
+        && let Some(Err(e)) = cache::dir().map(|d| cache::store(&d, &scan))
+    {
+        eprintln!("注: 次回表示用の結果を保存できません: {e}");
     }
     // 保存に失敗しても、時間をかけて得た結果は表示する
     let saved = save.map_or(Ok(()), |f| {
@@ -273,6 +301,7 @@ fn show(s: &Scan, v: &View) -> Result<(), String> {
             human(u.abs_diff(r.alloc))
         );
     }
+    o += &format!("{}\n", cache::taken_at(s));
     if s.shallow {
         o += "※ 直下のみの結果です。サブフォルダの中は数えていません\n";
     }

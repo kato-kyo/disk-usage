@@ -267,7 +267,10 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             let mut go = None;
             for d in &self.drives {
-                let text = format!("{}:  {}  空き {}", d.letter, d.kind(), human(d.free));
+                let mut text = format!("{}:  {}  空き {}", d.letter, d.kind(), human(d.free));
+                if !d.model.is_empty() {
+                    text += &format!("\n{}", d.model);
+                }
                 let tip = format!(
                     "{} {} {}\n使用 {} / {}",
                     d.label,

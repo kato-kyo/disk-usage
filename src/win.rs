@@ -146,13 +146,38 @@ fn storage_property(h: &Handle, id: STORAGE_PROPERTY_ID) -> Option<Vec<u8>> {
     (ok != 0).then_some(out)
 }
 
-/// 種類と接続方式を調べる
-pub fn media(letter: char) -> (Media, &'static str) {
+/// STORAGE_DEVICE_DESCRIPTOR から型番を取り出す
+fn model_name(d: &[u8]) -> String {
+    let text = |at: usize| {
+        let off = d
+            .get(at..at + 4)
+            .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap())) as usize;
+        let b = if off == 0 {
+            &[]
+        } else {
+            d.get(off..).unwrap_or(&[])
+        };
+        let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+        String::from_utf8_lossy(&b[..end]).into_owned()
+    };
+    // 製造元の欄には、接続方式の名前だけが入っていることがある
+    let vendor = text(12);
+    let vendor = match vendor.trim() {
+        "NVMe" | "ATA" => "",
+        v => v,
+    };
+    let all = format!("{vendor} {}", text(16));
+    all.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 種類、接続方式、型番を調べる
+pub fn media(letter: char) -> (Media, &'static str, String) {
     let Ok(h) = open(&wide(&format!(r"\\.\{letter}:")), 0, 0) else {
-        return (Media::Unknown, "");
+        return (Media::Unknown, "", String::new());
     };
     // STORAGE_DEVICE_DESCRIPTOR の BusType は 28 バイト目
-    let bus = match storage_property(&h, StorageDeviceProperty).and_then(|b| b.get(28).copied()) {
+    let desc = storage_property(&h, StorageDeviceProperty).unwrap_or_default();
+    let bus = match desc.get(28) {
         Some(3) => "ATA",
         Some(7) => "USB",
         Some(8) => "RAID",
@@ -174,7 +199,7 @@ pub fn media(letter: char) -> (Media, &'static str) {
         None if flag(StorageDeviceTrimProperty) == Some(true) => Media::Ssd,
         None => Media::Unknown,
     };
-    (media, bus)
+    (media, bus, model_name(&desc))
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -185,6 +210,8 @@ pub struct Drive {
     pub media: Media,
     /// 接続方式。分からなければ空
     pub bus: &'static str,
+    /// 型番。分からなければ空
+    pub model: String,
     pub total: u64,
     pub free: u64,
 }
@@ -236,13 +263,14 @@ pub fn drive(letter: char) -> Option<Drive> {
     if !ok {
         return None;
     }
-    let (media, bus) = media(letter);
+    let (media, bus, model) = media(letter);
     Some(Drive {
         letter,
         label: s(&label),
         fs: s(&fs),
         media,
         bus,
+        model,
         total,
         free,
     })
@@ -270,6 +298,32 @@ impl Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model() {
+        let make = |vendor: &[u8], product: &[u8]| {
+            let mut d = vec![0u8; 40];
+            for (at, text) in [(12, vendor), (16, product)] {
+                if !text.is_empty() {
+                    let off = (d.len() as u32).to_le_bytes();
+                    d[at..at + 4].copy_from_slice(&off);
+                    d.extend(text);
+                    d.push(0);
+                }
+            }
+            d
+        };
+        assert_eq!(
+            model_name(&make(b"CT500MX5", b"00SSD1  ")),
+            "CT500MX5 00SSD1"
+        );
+        assert_eq!(
+            model_name(&make(b"NVMe    ", b"WD_BLACK SN770 1TB")),
+            "WD_BLACK SN770 1TB"
+        );
+        assert_eq!(model_name(&make(b"", b"WDC  WDS100T")), "WDC WDS100T");
+        assert_eq!(model_name(&[]), "");
+    }
 
     #[test]
     fn paths() {

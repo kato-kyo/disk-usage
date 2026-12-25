@@ -37,6 +37,8 @@ pub struct Options {
     pub mode: Mode,
     /// これ未満のファイルは名前を保持せず、フォルダごとの合計にまとめる
     pub keep_min: u64,
+    /// サブフォルダを開かず、直下だけを調べる
+    pub shallow: bool,
     pub skip_small: bool,
     /// 同じフォルダでこの件数を読み、平均が `dense_avg` 未満なら打ち切る
     pub dense_count: u64,
@@ -55,6 +57,7 @@ impl Default for Options {
         Options {
             mode: Mode::Auto,
             keep_min: 1 << 20,
+            shallow: false,
             skip_small: false,
             dense_count: 2000,
             dense_avg: 64 << 10,
@@ -127,9 +130,9 @@ pub fn run(input: &str, opt: &Options, prog: &Progress) -> Result<Scan, String> 
     let drive = letter.and_then(win::drive);
     let ntfs = drive.as_ref().is_some_and(|d| d.fs == "NTFS");
 
-    let can_mft = whole.is_some() && ntfs && win::is_admin();
+    let can_mft = !opt.shallow && whole.is_some() && ntfs && win::is_admin();
     if opt.mode == Mode::Mft && !can_mft {
-        return Err("MFT 方式には、NTFS ドライブ全体の指定（例: D:）と管理者権限が必要です".into());
+        return Err("MFT 方式には、NTFS ドライブ全体の指定（例: D:）と管理者権限が必要です。直下のみの調査には使えません".into());
     }
     let mut out = None;
     let mut note = None;
@@ -178,8 +181,12 @@ pub fn run(input: &str, opt: &Options, prog: &Progress) -> Result<Scan, String> 
             .map_or(0, |d| d.as_secs()),
         elapsed_ms: start.elapsed().as_millis() as u64,
         keep_min: opt.keep_min,
-        volume_used: whole.and(drive).map(|d| d.total - d.free),
+        volume_used: whole
+            .filter(|_| !opt.shallow)
+            .and(drive)
+            .map(|d| d.total - d.free),
         hardlink_dups: out.dups,
+        shallow: opt.shallow,
         note,
         exts: ext_vec(out.exts),
         issues,

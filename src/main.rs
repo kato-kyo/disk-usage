@@ -57,6 +57,9 @@ enum ModeArg {
 struct ScanArgs {
     #[arg(long, value_enum, default_value = "auto")]
     mode: ModeArg,
+    /// サブフォルダを開かず、直下だけを調べる
+    #[arg(long)]
+    shallow: bool,
     /// 細かいファイルが多い場所をスキップする（walk のみ）
     #[arg(long)]
     skip_small: bool,
@@ -172,6 +175,7 @@ fn run_scan(path: &str, a: ScanArgs, view: &View, save: Option<PathBuf>) -> Resu
             ModeArg::Walk => Mode::Walk,
         },
         keep_min: a.keep_min,
+        shallow: a.shallow,
         skip_small: a.skip_small,
         dense_count: a.small_count,
         dense_avg: a.small_avg,
@@ -269,6 +273,9 @@ fn show(s: &Scan, v: &View) -> Result<(), String> {
             human(u.abs_diff(r.alloc))
         );
     }
+    if s.shallow {
+        o += "※ 直下のみの結果です。サブフォルダの中は数えていません\n";
+    }
     if let Some(n) = &s.note {
         o += &format!("※ {n}\n");
     }
@@ -330,19 +337,26 @@ fn tree(s: &Scan, id: u32, depth: usize, v: &View, o: &mut String) {
         .collect();
     for &c in dirs.iter().take(v.top) {
         let n = &s.nodes[c as usize];
-        if n.alloc < v.min_size {
+        if n.alloc < v.min_size && n.flags & UNSCANNED == 0 {
             break;
         }
         let mark = match n.flags {
             f if f & LINK != 0 => "  [リンク]",
+            f if f & UNSCANNED != 0 => "  [未調査]",
             f if f & SKIPPED != 0 => "  [スキップ]",
             f if f & ERROR != 0 => "  [読み取り不可]",
             _ => "",
         };
+        let (size, share) = if n.flags & UNSCANNED != 0 {
+            ("-".into(), String::new())
+        } else {
+            (
+                human(n.alloc),
+                format!("{:.1}%", pct(n.alloc, s.nodes[0].alloc)),
+            )
+        };
         *o += &format!(
-            "{:>10} {:>5.1}%  {}{}{mark}\n",
-            human(n.alloc),
-            pct(n.alloc, s.nodes[0].alloc),
+            "{size:>10} {share:>6}  {}{}{mark}\n",
             "    ".repeat(depth - 1),
             n.name
         );
@@ -372,7 +386,7 @@ fn show_json(s: &Scan, v: &View) -> Result<(), String> {
                 let n = &s.nodes[c as usize];
                 json!({
                     "path": s.path(c), "alloc": n.alloc, "size": n.size, "files": n.files,
-                    "skipped": n.flags & SKIPPED != 0, "error": n.flags & ERROR != 0,
+                    "unscanned": n.flags & UNSCANNED != 0, "skipped": n.flags & SKIPPED != 0, "error": n.flags & ERROR != 0,
                     "link": n.flags & LINK != 0, "dirs": dirs(s, c, depth + 1, v),
                 })
             })
@@ -389,7 +403,7 @@ fn show_json(s: &Scan, v: &View) -> Result<(), String> {
     let mut j = json!({
         "root": s.root, "method": s.method, "elapsed_ms": s.elapsed_ms, "unix_time": s.unix_time,
         "alloc": r.alloc, "size": r.size, "files": r.files, "volume_used": s.volume_used,
-        "partial": s.is_partial(), "hardlink_dups": s.hardlink_dups,
+        "shallow": s.shallow, "partial": s.is_partial(), "hardlink_dups": s.hardlink_dups,
         "dirs": dirs(s, 0, 1, v), "top_files": files, "exts": s.exts.iter().take(v.top).collect::<Vec<_>>(),
         "issue_count": s.issues.len(), "note": s.note,
     });

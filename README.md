@@ -5,12 +5,15 @@ Windows のどのフォルダ・ファイルが容量を使っているかを調
 
 ## 使い方
 
-GUI は `disk-usage-gui.exe` を起動し、ドライブのボタンを押すか、フォルダを指定します。
+GUI は `disk-usage-gui.exe` を起動し、ドライブかフォルダを選んでボタンを押します。
+「スキャン」は中まですべて、「直下のみ」はサブフォルダを開かずに調べます。
+結果のツリーでフォルダを選ぶと、そこが次に調べる場所になります。
 
 ```powershell
 disk-usage drives                              # ドライブ一覧と空き容量
 disk-usage scan D:                             # D: 全体
 disk-usage scan C:\Users --depth 3 --top 30    # 深さと件数を指定
+disk-usage scan D: --shallow                   # 直下だけを調べる
 disk-usage scan F: --skip-small                # 細かいファイルが多い場所をスキップ
 disk-usage scan F: --exclude backup --json     # 名前で除外し、JSON で出力
 disk-usage scan F: --save f.scan.json          # 保存

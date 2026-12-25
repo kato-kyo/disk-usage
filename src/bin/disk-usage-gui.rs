@@ -13,7 +13,7 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1200.0, 780.0])
+            .with_inner_size([1320.0, 800.0])
             .with_min_inner_size([800.0, 500.0]),
         ..Default::default()
     };
@@ -113,7 +113,7 @@ impl App {
                 .unwrap_or("")
                 .into(),
             running: None,
-            message: "ドライブを選ぶか、フォルダを指定してください".into(),
+            message: String::new(),
             scan: None,
             top_files: vec![],
             expanded: HashSet::new(),
@@ -126,14 +126,15 @@ impl App {
             && let Some(p) = args.get(i + 1)
         {
             app.path = p.clone();
-            app.start(ctx);
+            app.start(ctx, false);
         }
         app
     }
 
-    fn start(&mut self, ctx: &egui::Context) {
+    fn start(&mut self, ctx: &egui::Context, shallow: bool) {
         let opt = Options {
             mode: Mode::Auto,
+            shallow,
             skip_small: self.skip_small,
             exclude: self.exclude.split(',').map(str::to_string).collect(),
             full_speed: self.full_speed,
@@ -222,6 +223,16 @@ impl App {
         }
     }
 
+    /// 選んだフォルダを、次に調べる場所にする
+    fn retarget(&mut self) {
+        if let Some(s) = &self.scan
+            && self.running.is_none()
+            && s.nodes[self.selected as usize].is_dir()
+        {
+            self.path = s.path(self.selected);
+        }
+    }
+
     /// 選択し、ツリーで見えるように親を開く
     fn reveal(&mut self, id: u32) {
         let Some(s) = &self.scan else { return };
@@ -231,6 +242,7 @@ impl App {
             self.expanded.insert(i);
         }
         self.selected = id;
+        self.retarget();
         self.rebuild();
         self.scroll_to = self.rows.iter().position(|r| r.id == id && !r.small);
     }
@@ -260,54 +272,73 @@ impl App {
         }
     }
 
+    fn sidebar(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let idle = self.running.is_none();
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("ドライブ").strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(idle, egui::Button::new("更新").small())
+                    .clicked()
+                {
+                    self.drives.clear();
+                    self.drives_rx = load_drives(&ctx);
+                }
+            });
+        });
+        ui.add_space(4.0);
+        // 下の設定欄の分を残し、ドライブが多いときは一覧だけをスクロールさせる
+        let room = (ui.available_height() - 190.0).max(80.0);
+        let current = win::normalize(&self.path)
+            .ok()
+            .and_then(|p| p.chars().next());
+        let mut go = None;
+        egui::ScrollArea::vertical()
+            .id_salt("drives")
+            .max_height(room)
+            .show(ui, |ui| {
+                for d in &self.drives {
+                    if drive_card(ui, d, idle, current == Some(d.letter)) {
+                        go = Some(format!("{}:", d.letter));
+                    }
+                }
+            });
+        if let Some(p) = go {
+            self.path = p;
+        }
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.label(RichText::new("設定").strong());
+        ui.add_enabled_ui(idle, |ui| {
+            ui.checkbox(&mut self.skip_small, "細かいファイルをスキップ").on_hover_text(
+                "node_modules や .git などを開かず、小さいファイルばかり続く場所は途中で打ち切ります。\n管理者での高速スキャンは全体を一度に読むため、対象外です",
+            );
+            ui.checkbox(&mut self.full_speed, "優先度を下げない")
+                .on_hover_text("通常は、ほかの作業を妨げないよう低優先度で読みます");
+            ui.label("除外フォルダ名");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.exclude)
+                    .hint_text("カンマ区切り")
+                    .desired_width(f32::INFINITY),
+            );
+        });
+    }
+
     fn toolbar(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let idle = self.running.is_none();
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            let mut go = None;
-            for d in &self.drives {
-                let mut text = format!("{}:  {}  空き {}", d.letter, d.kind(), human(d.free));
-                if !d.model.is_empty() {
-                    text += &format!("\n{}", d.model);
-                }
-                let tip = format!(
-                    "{} {} {}\n使用 {} / {}",
-                    d.label,
-                    d.fs,
-                    d.kind_long(),
-                    human(d.total - d.free),
-                    human(d.total)
-                );
-                if ui
-                    .add_enabled(idle, egui::Button::new(text))
-                    .on_hover_text(tip)
-                    .clicked()
-                {
-                    go = Some(format!("{}:", d.letter));
-                }
-            }
-            if let Some(p) = go {
-                self.path = p;
-                self.start(&ctx);
-            }
-            if ui
-                .add_enabled(idle, egui::Button::new("更新"))
-                .on_hover_text("ドライブ一覧を読み直す")
-                .clicked()
-            {
-                self.drives.clear();
-                self.drives_rx = load_drives(&ctx);
-            }
-        });
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let e = ui.add_enabled(
+            let width = (ui.available_width() - 580.0).clamp(140.0, 420.0);
+            ui.add_enabled(
                 idle,
                 egui::TextEdit::singleline(&mut self.path)
-                    .hint_text("調べる場所")
-                    .desired_width(360.0),
+                    .hint_text("調べるフォルダ")
+                    .desired_width(width),
             );
-            let enter = e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui.add_enabled(idle, egui::Button::new("参照…")).clicked()
                 && let Some(p) = rfd::FileDialog::new().pick_folder()
             {
@@ -317,10 +348,17 @@ impl App {
                 let ready = !self.path.trim().is_empty();
                 if ui
                     .add_enabled(ready, egui::Button::new("スキャン"))
+                    .on_hover_text("サブフォルダの中まで、すべて調べます")
                     .clicked()
-                    || (enter && ready)
                 {
-                    self.start(&ctx);
+                    self.start(&ctx, false);
+                }
+                if ui
+                    .add_enabled(ready, egui::Button::new("直下のみ"))
+                    .on_hover_text("サブフォルダを開かず、直下のファイルとフォルダだけを調べます")
+                    .clicked()
+                {
+                    self.start(&ctx, true);
                 }
             } else if ui.button("中止").clicked()
                 && let Some(r) = &self.running
@@ -342,47 +380,61 @@ impl App {
                     self.restart_as_admin(&ctx);
                 }
             }
-            ui.separator();
-            if ui
-                .add_enabled(idle && self.scan.is_some(), egui::Button::new("保存…"))
-                .clicked()
-                && let Some(s) = &self.scan
-                && let Some(p) = rfd::FileDialog::new()
-                    .add_filter("スキャン結果", &["json"])
-                    .set_file_name("disk-usage.json")
-                    .save_file()
-            {
-                self.message = s
-                    .save(&p)
-                    .map_or_else(|e| e, |_| format!("保存しました: {}", p.display()));
-            }
-            if ui.add_enabled(idle, egui::Button::new("開く…")).clicked()
-                && let Some(p) = rfd::FileDialog::new()
-                    .add_filter("スキャン結果", &["json"])
-                    .pick_file()
-            {
-                match Scan::load(&p) {
-                    Ok(s) => {
-                        self.set_scan(s);
-                        self.message = format!("保存結果を表示中: {}", p.display());
-                    }
-                    Err(e) => self.message = e,
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(idle && self.scan.is_some(), egui::Button::new("保存…"))
+                    .on_hover_text("スキャン結果をファイルに保存する")
+                    .clicked()
+                    && let Some(s) = &self.scan
+                    && let Some(p) = rfd::FileDialog::new()
+                        .add_filter("スキャン結果", &["json"])
+                        .set_file_name("disk-usage.json")
+                        .save_file()
+                {
+                    self.message = s
+                        .save(&p)
+                        .map_or_else(|e| e, |_| format!("保存しました: {}", p.display()));
                 }
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.add_enabled_ui(idle, |ui| {
-                ui.checkbox(&mut self.skip_small, "細かいファイルが多い場所をスキップ").on_hover_text(
-                    "node_modules や .git などを開かず、小さいファイルばかり続くフォルダは途中で打ち切ります。\n管理者での高速スキャンは全体を一度に読むため、対象外です",
-                );
-                ui.label("除外フォルダ名");
-                ui.add(egui::TextEdit::singleline(&mut self.exclude).hint_text("カンマ区切り").desired_width(180.0));
-                ui.checkbox(&mut self.full_speed, "優先度を下げない").on_hover_text(
-                    "通常は、ほかの作業を妨げないよう低優先度で読みます",
-                );
+                if ui
+                    .add_enabled(idle, egui::Button::new("開く…"))
+                    .on_hover_text("保存したスキャン結果を開く")
+                    .clicked()
+                    && let Some(p) = rfd::FileDialog::new()
+                        .add_filter("スキャン結果", &["json"])
+                        .pick_file()
+                {
+                    match Scan::load(&p) {
+                        Ok(s) => {
+                            self.set_scan(s);
+                            self.message = format!("保存結果を表示中: {}", p.display());
+                        }
+                        Err(e) => self.message = e,
+                    }
+                }
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(6.0);
+    }
+
+    /// 結果がまだないときの案内
+    fn welcome(&self, ui: &mut Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() * 0.38);
+            if self.running.is_some() {
+                ui.add(egui::Spinner::new().size(28.0));
+                ui.add_space(10.0);
+                ui.label(RichText::new(format!("{} を調べています", self.path)).size(18.0));
+            } else {
+                ui.label(
+                    RichText::new("調べる場所を選んで、「スキャン」を押してください").size(18.0),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("「直下のみ」は、サブフォルダを開かずに一覧だけを調べます")
+                        .weak(),
+                );
+            }
+        });
     }
 
     fn status(&mut self, ui: &mut Ui) {
@@ -426,6 +478,9 @@ impl App {
                         "権限がなく読めない場所、復元ポイント、ファイルシステムの管理領域などです",
                     );
                 }
+                if s.shallow {
+                    ui.label(RichText::new("直下のみ（サブフォルダの中は未調査）").strong());
+                }
                 if s.is_partial() {
                     ui.label(RichText::new("⚠ スキップあり（合計は実際より少ない）").strong());
                 }
@@ -437,11 +492,7 @@ impl App {
     }
 
     fn tree(&mut self, ui: &mut Ui) {
-        let Some(s) = &self.scan else {
-            // 何も置かないと、パネルが最小幅まで縮んだまま戻らない
-            ui.allocate_space(ui.available_size());
-            return;
-        };
+        let Some(s) = &self.scan else { return };
         let (h, pad) = (22.0, 6.0);
         let total = s.nodes[0].alloc.max(1);
         let mut toggle = None;
@@ -490,19 +541,24 @@ impl App {
                 }
                 let alloc = if row.small { n.small.alloc } else { n.alloc };
                 let frac = alloc as f32 / total as f32;
+                let unknown = !row.small && n.flags & UNSCANNED != 0;
                 let y = rect.center().y;
                 let right = rect.right() - pad;
                 p.text(
                     Pos2::new(right, y),
                     Align2::RIGHT_CENTER,
-                    format!("{:.1}%", frac * 100.0),
+                    if unknown {
+                        String::new()
+                    } else {
+                        format!("{:.1}%", frac * 100.0)
+                    },
                     font.clone(),
                     weak,
                 );
                 p.text(
                     Pos2::new(right - 52.0, y),
                     Align2::RIGHT_CENTER,
-                    human(alloc),
+                    if unknown { "—".into() } else { human(alloc) },
                     font.clone(),
                     ink,
                 );
@@ -549,6 +605,8 @@ impl App {
                 } else {
                     let mark = if n.flags & LINK != 0 {
                         "  [リンク]"
+                    } else if n.flags & UNSCANNED != 0 {
+                        "  [未調査]"
                     } else if n.flags & SKIPPED != 0 {
                         "  [スキップ]"
                     } else if n.flags & ERROR != 0 {
@@ -590,6 +648,7 @@ impl App {
         });
         if let Some(id) = select {
             self.selected = id;
+            self.retarget();
         }
         if let Some(id) = toggle {
             if !self.expanded.remove(&id) {
@@ -614,7 +673,21 @@ impl App {
             {
                 go = Some(s.nodes[root as usize].parent);
             }
-            ui.label(RichText::new(s.path(root)).strong());
+            let mut chain = vec![root];
+            while let Some(&i) = chain.last().filter(|i| **i != 0) {
+                chain.push(s.nodes[i as usize].parent);
+            }
+            for (k, &i) in chain.iter().rev().enumerate() {
+                if k > 0 {
+                    ui.label(RichText::new("›").weak());
+                }
+                let name = &*s.nodes[i as usize].name;
+                if i == root {
+                    ui.label(RichText::new(name).strong());
+                } else if ui.link(name).clicked() {
+                    go = Some(i);
+                }
+            }
             ui.label(human(s.nodes[root as usize].alloc));
         });
         ui.horizontal(|ui| {
@@ -769,11 +842,19 @@ impl App {
     fn draw(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
+        egui::Panel::left("drives_panel")
+            .resizable(false)
+            .exact_size(230.0)
+            .show(ui, |ui| self.sidebar(ui));
         egui::Panel::top("bar").show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
+        if self.scan.is_none() {
+            egui::CentralPanel::default().show(ui, |ui| self.welcome(ui));
+            return;
+        }
         egui::Panel::left("tree")
             .resizable(true)
-            .default_size(520.0)
+            .default_size(470.0)
             .min_size(320.0)
             .show(ui, |ui| self.tree(ui));
         egui::CentralPanel::default().show(ui, |ui| {
@@ -797,6 +878,93 @@ impl App {
             }
         });
     }
+}
+
+/// ドライブ 1 台分の表示。クリックされたら true
+fn drive_card(ui: &mut Ui, d: &win::Drive, enabled: bool, current: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::click());
+    let resp = resp.on_hover_text(format!(
+        "{} {} {}\n使用 {} / {}",
+        d.label,
+        d.fs,
+        d.kind_long(),
+        human(d.total - d.free),
+        human(d.total)
+    ));
+    let v = ui.visuals();
+    let dim = |c: Color32| {
+        if enabled || current {
+            c
+        } else {
+            c.gamma_multiply(0.5)
+        }
+    };
+    let (ink, weak) = (dim(v.strong_text_color()), dim(v.weak_text_color()));
+    let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    if current {
+        p.rect_filled(rect, 6.0, v.selection.bg_fill.gamma_multiply(0.45));
+    } else if enabled && resp.hovered() {
+        p.rect_filled(rect, 6.0, v.widgets.hovered.bg_fill.gamma_multiply(0.6));
+    }
+    let r = rect.shrink2(vec2(10.0, 7.0));
+    let (big, mid, small) = (
+        FontId::proportional(15.0),
+        FontId::proportional(13.0),
+        FontId::proportional(11.0),
+    );
+    let name = p.text(
+        r.left_top(),
+        Align2::LEFT_TOP,
+        format!("{}:", d.letter),
+        big,
+        ink,
+    );
+    let y = name.center().y;
+    p.text(
+        Pos2::new(name.right() + 8.0, y),
+        Align2::LEFT_CENTER,
+        d.kind(),
+        small.clone(),
+        weak,
+    );
+    p.text(
+        Pos2::new(r.right(), y),
+        Align2::RIGHT_CENTER,
+        format!("空き {}", human(d.free)),
+        mid,
+        ink,
+    );
+
+    let free = d.free as f32 / d.total.max(1) as f32;
+    let low = free < 0.05;
+    let track = Rect::from_min_size(Pos2::new(r.left(), r.top() + 23.0), vec2(r.width(), 6.0));
+    p.rect_filled(track, 3.0, v.weak_text_color().gamma_multiply(0.25));
+    let fill = if low {
+        Color32::from_rgb(0xdc, 0x3c, 0x3d)
+    } else {
+        folder_color(ui)
+    };
+    let used = vec2(track.width() * (1.0 - free), track.height());
+    p.rect_filled(Rect::from_min_size(track.min, used), 3.0, dim(fill));
+
+    let y = r.bottom() - 7.0;
+    let rest = format!("残り {:.0}%", free * 100.0);
+    let rest = p.text(
+        Pos2::new(r.right(), y),
+        Align2::RIGHT_CENTER,
+        rest,
+        small.clone(),
+        if low { ink } else { weak },
+    );
+    let clip = Rect::from_min_max(rect.min, Pos2::new(rest.left() - 6.0, rect.bottom()));
+    p.with_clip_rect(clip.intersect(ui.clip_rect())).text(
+        Pos2::new(r.left(), y),
+        Align2::LEFT_CENTER,
+        &d.model,
+        small,
+        weak,
+    );
+    enabled && resp.clicked()
 }
 
 fn folder_color(ui: &Ui) -> Color32 {
@@ -952,11 +1120,14 @@ fn draw_map(
             && r.width() > 60.0
             && r.height() > 50.0
             && (c.count > 0 || c.small.files > 0);
-        let fill = if nest {
-            base.gamma_multiply(0.30)
+        // 面積の大きい青が文字より目立たないよう、フォルダは抑えた色にする
+        let fill = base.gamma_multiply(if nest {
+            0.18
+        } else if dir {
+            0.6
         } else {
-            base
-        };
+            0.85
+        });
         ui.painter().rect_filled(r, 2.0, fill);
         if !small && *cid == sel {
             ui.painter().rect_stroke(
@@ -976,7 +1147,7 @@ fn draw_map(
                 &c.name
             };
             let size = human(if *small { c.small.alloc } else { c.alloc });
-            let ink = if nest {
+            let ink = if nest || dir {
                 ui.visuals().strong_text_color()
             } else {
                 Color32::WHITE
@@ -1037,7 +1208,7 @@ mod tests {
         let mut a = Raw::dir("alpha");
         a.children.push(deep);
         a.finish();
-        let mut r = Raw::dir("");
+        let mut r = Raw::dir("Q:\\");
         r.children.push(a);
         r.add_file("other.iso", 500 << 20, 500 << 20, 1000);
         r.finish();
@@ -1049,6 +1220,7 @@ mod tests {
             keep_min: 1000,
             volume_used: Some(2 << 30),
             hardlink_dups: 0,
+            shallow: false,
             note: None,
             exts: vec![ExtStat {
                 ext: "mp4".into(),
@@ -1073,7 +1245,7 @@ mod tests {
 
     impl Harness {
         /// 1 フレーム描画し、画面上の文字列と位置を返す
-        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, Pos2)> {
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
             self.time += 0.05;
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 780.0))),
@@ -1083,11 +1255,12 @@ mod tests {
             };
             let app = &mut self.app;
             let out = self.ctx.run_ui(input, |ui| app.draw(ui));
-            fn walk(s: &egui::Shape, v: &mut Vec<(String, Pos2)>) {
+            fn walk(s: &egui::Shape, v: &mut Vec<(String, Rect)>) {
                 match s {
-                    egui::Shape::Text(t) => {
-                        v.push((t.galley.text().to_string(), t.pos + t.galley.size() / 2.0))
-                    }
+                    egui::Shape::Text(t) => v.push((
+                        t.galley.text().to_string(),
+                        Rect::from_min_size(t.pos, t.galley.size()),
+                    )),
                     egui::Shape::Vec(x) => x.iter().for_each(|s| walk(s, v)),
                     _ => {}
                 }
@@ -1098,6 +1271,10 @@ mod tests {
         }
 
         fn find(&mut self, text: &str) -> Pos2 {
+            self.find_rect(text).center()
+        }
+
+        fn find_rect(&mut self, text: &str) -> Rect {
             self.frame(vec![]);
             let all = self.frame(vec![]);
             all.iter()
@@ -1143,8 +1320,8 @@ mod tests {
         };
 
         // 三角印でフォルダが開き、もう一度で閉じる
-        let y = u.find("alpha\\").y;
-        let arrow = Pos2::new(u.find("Q:\\").x.min(35.0), y);
+        let row = u.find_rect("alpha\\");
+        let arrow = Pos2::new(row.left() - 9.0, row.center().y);
         u.click(arrow);
         assert!(u.app.expanded.contains(&alpha));
         assert_eq!(u.app.selected, alpha);
@@ -1168,6 +1345,11 @@ mod tests {
         u.click(p);
         assert_eq!(u.app.selected, alpha);
 
+        // パンくずでルートへ戻る（ツリーにも同じ文字列があるため、選択の変化で確かめる）
+        let p = u.find("Q:\\");
+        u.click(p);
+        assert_eq!(u.app.selected, 0);
+
         for (label, tab) in [("拡張子", Tab::Exts), ("数えていない場所 (1)", Tab::Issues)]
         {
             let p = u.find(label);
@@ -1175,5 +1357,50 @@ mod tests {
             assert!(u.app.tab == tab);
             u.frame(vec![]);
         }
+    }
+
+    #[test]
+    fn scans_only_on_button() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, vec![]);
+        app.drives = vec![win::Drive {
+            letter: 'A',
+            label: String::new(),
+            fs: "NTFS".into(),
+            media: win::Media::Ssd,
+            bus: "SATA",
+            model: "TEST".into(),
+            total: 100,
+            free: 50,
+        }];
+        let mut u = Harness {
+            ctx,
+            app,
+            time: 0.0,
+        };
+        let p = u.find("A:");
+        u.click(p);
+        assert_eq!(u.app.path, "A:");
+        assert!(u.app.running.is_none(), "ドライブを選んだだけでは始めない");
+
+        u.app.path = env!("CARGO_MANIFEST_DIR").into();
+        let p = u.find("直下のみ");
+        u.click(p);
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while u.app.scan.is_none() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+            u.frame(vec![]);
+        }
+        let s = u.app.scan.as_ref().expect("終わらない");
+        assert!(s.shallow);
+        let src = s.nodes.iter().position(|n| &*n.name == "src").unwrap() as u32;
+        assert!(s.nodes[src as usize].flags & UNSCANNED != 0);
+
+        // フォルダを選ぶと次の対象になる
+        let p = u.find("src\\  [未調査]");
+        u.click(p);
+        assert_eq!(u.app.selected, src);
+        assert!(u.app.path.ends_with("disk-usage\\src"), "{}", u.app.path);
+        assert!(u.app.running.is_none());
     }
 }

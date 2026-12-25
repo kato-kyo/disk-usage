@@ -153,3 +153,18 @@ fn skip_many_small_dirs() {
     assert!(s.issues[0].path.ends_with("cache"));
     assert_eq!(scan(&d, &opts()).nodes[0].files, 120);
 }
+
+#[test]
+fn shallow() {
+    let d = fixture("shallow");
+    fs::create_dir(d.join("sub")).unwrap();
+    fs::write(d.join("sub/inner"), b"xx").unwrap();
+    fs::write(d.join("a"), b"x").unwrap();
+    let o = Options {
+        shallow: true,
+        ..opts()
+    };
+    let s = scan(&d, &o);
+    assert_eq!((s.nodes[0].files, s.nodes[0].size), (1, 1));
+    assert!(s.shallow && s.nodes.len() == 2 && s.nodes[1].flags & UNSCANNED != 0);
+}

@@ -8,6 +8,8 @@ pub const ERROR: u8 = 2;
 pub const LINK: u8 = 4;
 /// オプションにより読み飛ばした
 pub const SKIPPED: u8 = 8;
+/// 「直下のみ」のため開いていない
+pub const UNSCANNED: u8 = 16;
 
 /// 個別に保持しない小さなファイルの合計
 #[derive(Clone, Copy, Default, Debug, PartialEq, Serialize, Deserialize)]
@@ -65,7 +67,7 @@ impl Raw {
             self.files += c.files;
         }
         self.children
-            .sort_unstable_by_key(|c| std::cmp::Reverse((c.alloc, c.size)));
+            .sort_by_key(|c| std::cmp::Reverse((c.alloc, c.size)));
         self.children.shrink_to_fit();
     }
 }
@@ -161,6 +163,9 @@ pub struct Scan {
     /// ドライブ全体を調べたときの、OS が報告する使用量
     pub volume_used: Option<u64>,
     pub hardlink_dups: u64,
+    /// 直下だけを調べた結果か
+    #[serde(default)]
+    pub shallow: bool,
     /// 方式の切り替えなど、結果を読むうえでの注意
     #[serde(default)]
     pub note: Option<String>,
@@ -349,6 +354,7 @@ mod tests {
             keep_min: 1000,
             volume_used: None,
             hardlink_dups: 0,
+            shallow: false,
             note: None,
             exts: vec![],
             issues: vec![],

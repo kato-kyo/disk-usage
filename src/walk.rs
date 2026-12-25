@@ -274,6 +274,15 @@ fn visit(ctx: &Ctx, path: &str, name: &str, root: bool) -> io::Result<Raw> {
     } else {
         format!("{path}\\")
     };
+    if ctx.opt.shallow {
+        node.children.extend(subdirs.into_iter().map(|d| Raw {
+            name: d.1.into(),
+            flags: DIR | UNSCANNED,
+            ..Default::default()
+        }));
+        node.finish();
+        return Ok(node);
+    }
     if ctx.id_order {
         // 下位 48 ビットは MFT のレコード番号。並びの近いものから読み、シークを減らす
         subdirs.sort_unstable_by_key(|d| d.0 & 0xFFFF_FFFF_FFFF);

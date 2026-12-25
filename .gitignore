@@ -1,2 +1,14 @@
+# ビルド生成物
 /target
+*.pdb
+
+# スキャン結果（フォルダ名やファイル名が平文で入る）
 *.scan.json
+disk-usage*.json
+
+# エディタ、OS、ローカル設定
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.claude/settings.local.json

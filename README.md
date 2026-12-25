@@ -3,6 +3,13 @@
 Windows のどのフォルダ・ファイルが容量を使っているかを調べるツールです。GUI と CLI があります。
 対象ファイルは変更も削除もしません。NAS などのネットワークドライブは対象外です。
 
+## 入手
+
+[Releases](https://github.com/kato-kyo/disk-usage/releases) から ZIP をダウンロードし、好きな場所に展開します。
+インストールは不要です。対応環境は 64bit 版の Windows 10 / 11 です。
+
+実行ファイルには署名がないため、初回起動時に SmartScreen やウイルス対策ソフトの確認が出ることがあります。
+
 ## 使い方
 
 GUI は `disk-usage-gui.exe` を起動し、ドライブかフォルダを選んでボタンを押します。
@@ -71,5 +78,14 @@ cargo build --release
 cargo test
 ```
 
-C: と F: の空きが少ないため、生成物は `D:\_build\disk-usage` に出ます（`.cargo/config.toml`）。
-依存クレートも D: に置く場合は、`$env:CARGO_HOME = 'D:\_build\cargo-home'` を設定してからビルドします。
+実行ファイルは `target\release` に出ます（`disk-usage.exe` と `disk-usage-gui.exe`）。
+生成物は 1GB 近くになります。別のドライブに出すときは、`.cargo/config.toml` で `target-dir` を指定します。
+必要なもの: Rust（edition 2024）と、Visual Studio の C++ ビルドツール。
+
+## リリース
+
+1. `Cargo.toml` の `version` を上げ、`cargo build` で `Cargo.lock` にも反映する
+2. `CHANGELOG.md` に、そのバージョンの項目を書く
+3. コミットして push し、同じバージョンのタグを push する（例: `git tag v0.2.0` のあと `git push origin v0.2.0`）
+
+タグを push すると、GitHub Actions がテストとビルドを行い、ZIP を Releases に公開します。

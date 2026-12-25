@@ -1,0 +1,38 @@
+# v0.1.0 のようなタグを push すると、テストしてから ZIP を公開する
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update
+      - name: タグと Cargo.toml のバージョンを照合し、変更点を取り出す
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[0].version')
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::タグ $TAG と Cargo.toml の $version が一致しません"
+            exit 1
+          fi
+          awk -v v="$version" '/^## /{on = index($0, "## [" v "]") == 1; next} on' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md に $version の項目がありません"
+            exit 1
+          fi
+      - run: cargo test --release --locked
+      - run: cargo build --release --bins --locked
+      - name: 実行ファイルだけを ZIP にまとめて公開
+        run: |
+          zip="disk-usage-$TAG-windows-x64.zip"
+          (cd target/release && 7z a "../../$zip" disk-usage.exe disk-usage-gui.exe)
+          gh release create "$TAG" "$zip" --verify-tag --title "$TAG" --notes-file notes.md

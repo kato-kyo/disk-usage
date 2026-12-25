@@ -1,3 +1,7 @@
-# C:/F: は空きが少ないため、生成物は D: に出す
-[build]
-target-dir = "D:/_build/disk-usage"
+# C ランタイムを実行ファイルに含め、VC++ 再頒布パッケージなしで動くようにする
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# 生成物は標準の target/ に出る。空きの多いドライブに変えるときは、次の 2 行を有効にする
+# [build]
+# target-dir = "D:/build/disk-usage"

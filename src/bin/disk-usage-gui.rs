@@ -19,7 +19,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Disk Usage",
+        concat!("Disk Usage ", env!("CARGO_PKG_VERSION")),
         opts,
         Box::new(move |cc| {
             let mut app = App::new(&cc.egui_ctx, args);

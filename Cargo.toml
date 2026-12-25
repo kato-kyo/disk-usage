@@ -7,7 +7,7 @@ default-run = "disk-usage"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
 rayon = "1.12"
 rfd = "0"
 serde = { version = "1", features = ["derive", "rc"] }
